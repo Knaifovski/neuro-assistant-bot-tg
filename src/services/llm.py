@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+
+from src.config import LLMConfig
+from src.utils.errors import LLMError, LLMTimeoutError
+
+logger = logging.getLogger(__name__)
+
+
+def truncate_text(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:limit]
+    return text[: limit - 1].rstrip() + "…"
+
+
+class LLMService:
+    """Клиент OpenAI-совместимого API DeepSeek."""
+
+    def __init__(
+        self,
+        config: LLMConfig,
+        api_key: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._config = config
+        self._api_key = api_key
+        self._client = client
+        self._owns_client = client is None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._config.base_url,
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+                timeout=httpx.Timeout(self._config.timeout_seconds, connect=10.0),
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client is not None and self._owns_client:
+            await self._client.aclose()
+            self._client = None
+
+    async def ping(self) -> bool:
+        """Дешёвая проверка доступности API для /health."""
+
+        try:
+            response = await asyncio.wait_for(
+                self._get_client().get("/models", timeout=min(5.0, self._config.timeout_seconds)),
+                timeout=min(5.5, self._config.timeout_seconds + 0.5),
+            )
+            return response.status_code == 200
+        except Exception:
+            logger.debug("llm_ping_failed", exc_info=True)
+            return False
+
+    async def complete(self, messages: list[dict[str, str]], *, detailed: bool = False) -> str:
+        max_tokens = (
+            self._config.max_output_tokens_detailed
+            if detailed
+            else self._config.max_output_tokens_short
+        )
+        char_limit = (
+            self._config.detailed_char_limit if detailed else self._config.short_char_limit
+        )
+        payload: dict[str, Any] = {
+            "model": self._config.model,
+            "messages": messages,
+            "temperature": self._config.temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+
+        try:
+            response = await asyncio.wait_for(
+                self._get_client().post("/chat/completions", json=payload),
+                timeout=self._config.timeout_seconds,
+            )
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise LLMTimeoutError(
+                f"LLM не ответил за {self._config.timeout_seconds:g} сек"
+            ) from exc
+        except httpx.HTTPError as exc:
+            logger.warning("llm_transport_error", exc_info=True)
+            raise LLMError("не удалось связаться с LLM") from exc
+
+        if response.status_code != 200:
+            body_preview = response.text[:500] if response.text else ""
+            logger.warning(
+                "llm_http_error",
+                extra={"status": response.status_code, "body": body_preview},
+            )
+            if response.status_code in {401, 403}:
+                raise LLMError("ошибка авторизации LLM")
+            if response.status_code == 429:
+                raise LLMError("LLM перегружен, попробуйте позже")
+            raise LLMError(f"ошибка LLM (HTTP {response.status_code})")
+
+        try:
+            data = response.json()
+            content = data["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            logger.warning("llm_invalid_response", extra={"body": response.text[:500]})
+            raise LLMError("некорректный ответ LLM") from exc
+
+        if not isinstance(content, str) or not content.strip():
+            raise LLMError("LLM вернул пустой ответ")
+
+        answer = truncate_text(content, char_limit)
+        logger.debug(
+            "llm_completed",
+            extra={"detailed": detailed, "chars": len(answer), "max_tokens": max_tokens},
+        )
+        return answer

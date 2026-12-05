@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+from aiogram import Router
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.types import FSInputFile, Message
+
+from src.config import AppConfig
+from src.handlers.callback import detail_keyboard
+from src.services.context import ContextService
+from src.services.database import Database
+from src.services.llm import LLMService
+from src.services.media import DownloadedMedia, MediaService, extract_supported_url
+from src.utils.errors import AppError, MediaTooLargeError, fallback_message
+from src.utils.telegram import (
+    BotIdentity,
+    is_addressed_to_bot,
+    is_command,
+    is_detailed_request,
+    message_text,
+    replied_text,
+    should_ignore_sender,
+    typing_indicator,
+)
+from src.utils.texts import (
+    DETAIL_CALLBACK_PREFIX,
+    MEDIA_DEFAULT_TITLE,
+    MEDIA_DOWNLOADING_TEMPLATE,
+    MEDIA_PROBE_TEXT,
+    MEDIA_UPLOADING_TEXT,
+)
+
+logger = logging.getLogger(__name__)
+router = Router(name="messages")
+
+
+def _candidate_url(message: Message, text: str) -> str | None:
+    url = extract_supported_url(text)
+    if url:
+        return url
+    replied = message.reply_to_message
+    if replied is not None:
+        return extract_supported_url(replied.text or replied.caption or "")
+    return None
+
+
+def _caption_for_video(media: DownloadedMedia) -> str:
+    title = " ".join((media.title or "").split()) or MEDIA_DEFAULT_TITLE
+    if len(title) > 900:
+        title = title[:899].rstrip() + "…"
+    return title
+
+
+async def _safe_edit(status: Message, text: str) -> None:
+    try:
+        await status.edit_text(text)
+    except TelegramAPIError:
+        logger.debug("status_edit_failed", exc_info=True)
+
+
+async def _edit_or_reply(status: Message, user_message: Message, text: str) -> None:
+    try:
+        await status.edit_text(text)
+        return
+    except TelegramAPIError:
+        logger.debug("status_edit_failed", exc_info=True)
+    try:
+        await user_message.reply(text)
+    except TelegramAPIError:
+        logger.warning("fallback_reply_failed", exc_info=True)
+
+
+async def _report_media_error(
+    status: Message | None,
+    user_message: Message,
+    exc: BaseException,
+) -> None:
+    if status is None:
+        await _reply_fallback(user_message, exc)
+    else:
+        await _edit_or_reply(status, user_message, fallback_message(exc))
+
+
+async def _reply_fallback(user_message: Message, exc: BaseException) -> None:
+    text = fallback_message(exc)
+    try:
+        await user_message.reply(text)
+    except TelegramAPIError:
+        logger.warning("fallback_reply_failed", exc_info=True)
+
+
+async def _store_assistant_safe(
+    context_service: ContextService,
+    *,
+    chat_id: int,
+    message_id: int | None,
+    text: str,
+) -> None:
+    try:
+        await context_service.store_assistant(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+        )
+    except Exception:
+        logger.exception("assistant_context_store_failed", extra={"chat_id": chat_id})
+
+
+async def _handle_llm(
+    message: Message,
+    *,
+    text: str,
+    context_service: ContextService,
+    llm_service: LLMService,
+    db: Database,
+    app_config: AppConfig,
+) -> None:
+    history = await context_service.get_history(
+        chat_id=message.chat.id,
+        exclude_message_id=message.message_id,
+    )
+    replied = replied_text(message)
+    detailed = is_detailed_request(text)
+
+    try:
+        async with typing_indicator(message.bot, message.chat.id):
+            if detailed:
+                prompt = context_service.build_messages(
+                    history=history,
+                    current_text=text,
+                    replied_text=replied,
+                    detailed=True,
+                )
+                answer = await llm_service.complete(prompt.messages, detailed=True)
+                sent = await message.reply(answer)
+                await _store_assistant_safe(
+                    context_service,
+                    chat_id=message.chat.id,
+                    message_id=sent.message_id,
+                    text=answer,
+                )
+                return
+
+            short_prompt = context_service.build_messages(
+                history=history,
+                current_text=text,
+                replied_text=replied,
+                detailed=False,
+            )
+            detailed_prompt = context_service.build_messages(
+                history=history,
+                current_text=text,
+                replied_text=replied,
+                detailed=True,
+            )
+            answer = await llm_service.complete(short_prompt.messages, detailed=False)
+
+        request_id = await db.create_detailed_request(
+            chat_id=message.chat.id,
+            user_id=message.from_user.id if message.from_user else 0,
+            payload=context_service.messages_to_json(detailed_prompt.messages),
+            ttl_seconds=app_config.detailed_callback_ttl_seconds,
+        )
+        keyboard = detail_keyboard(f"{DETAIL_CALLBACK_PREFIX}{request_id}")
+        sent = await message.reply(answer, reply_markup=keyboard)
+        await _store_assistant_safe(
+            context_service,
+            chat_id=message.chat.id,
+            message_id=sent.message_id,
+            text=answer,
+        )
+        logger.info(
+            "llm_short_answer_sent",
+            extra={
+                "chat_id": message.chat.id,
+                "user_id": message.from_user.id if message.from_user else None,
+                "chars": len(answer),
+            },
+        )
+    except AppError as exc:
+        logger.warning(
+            "llm_request_failed",
+            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+        )
+        await _reply_fallback(message, exc)
+    except Exception as exc:
+        logger.exception("llm_request_unexpected_error", extra={"chat_id": message.chat.id})
+        await _reply_fallback(message, exc)
+
+
+async def _handle_media(
+    message: Message,
+    *,
+    url: str,
+    media_service: MediaService,
+    context_service: ContextService,
+    app_config: AppConfig,
+) -> None:
+    status: Message | None = None
+    downloaded: DownloadedMedia | None = None
+
+    try:
+        status = await message.reply(MEDIA_PROBE_TEXT)
+        info = await media_service.probe(url)
+        await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=0))
+
+        progress_state = {"last_time": 0.0, "last_percent": -1}
+
+        async def on_progress(percent: float) -> None:
+            value = int(percent)
+            now = time.monotonic()
+            if value == progress_state["last_percent"]:
+                return
+            if now - progress_state["last_time"] < 3.0 and value < 100:
+                return
+            progress_state["last_percent"] = value
+            progress_state["last_time"] = now
+            await _safe_edit(
+                status,
+                MEDIA_DOWNLOADING_TEMPLATE.format(percent=value),
+            )
+
+        downloaded = await media_service.download(info, progress=on_progress)
+        await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=100))
+        await _safe_edit(status, MEDIA_UPLOADING_TEXT)
+
+        caption = _caption_for_video(downloaded)
+        video_kwargs: dict[str, Any] = {
+            "caption": caption,
+            "supports_streaming": True,
+        }
+        if downloaded.duration:
+            video_kwargs["duration"] = downloaded.duration
+        if downloaded.width:
+            video_kwargs["width"] = downloaded.width
+        if downloaded.height:
+            video_kwargs["height"] = downloaded.height
+
+        try:
+            sent = await message.reply_video(
+                FSInputFile(str(downloaded.path)),
+                **video_kwargs,
+            )
+        except TelegramBadRequest as exc:
+            if "too big" in str(exc).lower():
+                raise MediaTooLargeError(
+                    f"видео больше {app_config.media.max_file_size_mb} МБ"
+                ) from exc
+            raise
+
+        await _store_assistant_safe(
+            context_service,
+            chat_id=message.chat.id,
+            message_id=sent.message_id,
+            text=f"[Видео: {caption[:300]}]",
+        )
+        try:
+            await status.delete()
+        except TelegramAPIError:
+            logger.debug("status_delete_failed", exc_info=True)
+
+        logger.info(
+            "media_sent",
+            extra={
+                "chat_id": message.chat.id,
+                "size_bytes": downloaded.size_bytes,
+                "duration": downloaded.duration,
+            },
+        )
+    except AppError as exc:
+        logger.warning(
+            "media_request_failed",
+            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+        )
+        await _report_media_error(status, message, exc)
+    except Exception as exc:
+        logger.exception("media_request_unexpected_error", extra={"chat_id": message.chat.id})
+        await _report_media_error(status, message, exc)
+    finally:
+        if downloaded is not None:
+            await media_service.cleanup(downloaded.path.parent)
+
+
+@router.message()
+async def handle_message(
+    message: Message,
+    bot_identity: BotIdentity,
+    context_service: ContextService,
+    llm_service: LLMService,
+    media_service: MediaService,
+    db: Database,
+    app_config: AppConfig,
+) -> None:
+    if should_ignore_sender(message) or is_command(message):
+        return
+
+    text = message_text(message)
+    if not text:
+        return
+
+    if not is_addressed_to_bot(message, bot_identity):
+        return
+
+    url = _candidate_url(message, text)
+    try:
+        if url and app_config.media.enabled:
+            await _handle_media(
+                message,
+                url=url,
+                media_service=media_service,
+                context_service=context_service,
+                app_config=app_config,
+            )
+            return
+
+        await _handle_llm(
+            message,
+            text=text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+        )
+    except Exception as exc:
+        logger.exception("message_handling_failed", extra={"chat_id": message.chat.id})
+        await _reply_fallback(message, exc)

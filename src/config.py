@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.utils.errors import ConfigError
+
+LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
+
+
+class EnvSettings(BaseSettings):
+    """Секреты и параметры, которые приходят из .env / окружения."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    bot_token: str = Field(min_length=10)
+    deepseek_api_key: str = Field(min_length=5)
+    owner_id: int = Field(gt=0)
+    config_path: Path = Path("config.yaml")
+
+
+class LLMConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = "https://api.deepseek.com"
+    model: str = "deepseek-chat"
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    timeout_seconds: float = Field(default=30.0, gt=0.0)
+
+    max_output_tokens_short: int = Field(default=200, gt=0)
+    max_output_tokens_detailed: int = Field(default=900, gt=0)
+    short_char_limit: int = Field(default=200, gt=0, le=4096)
+    detailed_char_limit: int = Field(default=1000, gt=0, le=4096)
+
+    history_messages: int = Field(default=5, ge=0, le=20)
+    max_input_chars: int = Field(default=4000, gt=0, le=4096)
+    max_history_chars: int = Field(default=1000, gt=0)
+    max_replied_chars: int = Field(default=1000, gt=0)
+
+    system_prompt: str = (
+        "Ты — личный Telegram-ассистент владельца. Отвечай по-русски, кратко и по делу. "
+        "Не используй Markdown-разметку. Не выдумывай факты; если не знаешь — скажи об этом."
+    )
+    detailed_suffix: str = (
+        "Дай развёрнутый, структурированный ответ по существу. Уложись примерно в 1000 символов. "
+        "Не упоминай, что включён подробный режим."
+    )
+
+    @field_validator("base_url")
+    @classmethod
+    def _strip_base_url(cls, value: str) -> str:
+        return value.rstrip("/")
+
+    @field_validator("model")
+    @classmethod
+    def _non_empty_model(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("llm.model не может быть пустым")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _check_limits(self) -> LLMConfig:
+        if self.detailed_char_limit < self.short_char_limit:
+            raise ValueError("detailed_char_limit должен быть >= short_char_limit")
+        return self
+
+
+class MediaConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    max_file_size_mb: int = Field(default=50, gt=0, le=2000)
+    timeout_seconds: float = Field(default=300.0, gt=0.0)
+    probe_timeout_seconds: float = Field(default=60.0, gt=0.0)
+    max_height: int = Field(default=720, ge=144, le=4320)
+    temp_dir: Path = Path("tmp_media")
+    ytdlp_path: str = "yt-dlp"
+    cookies_file: Path | None = None
+    js_runtimes: str = ""
+    extra_args: list[str] = Field(default_factory=list)
+
+    @field_validator("cookies_file", mode="before")
+    @classmethod
+    def _empty_path_to_none(cls, value: Any) -> Any:
+        if value is None or value == "":
+            return None
+        return value
+
+    @field_validator("extra_args")
+    @classmethod
+    def _validate_extra_args(cls, value: list[str]) -> list[str]:
+        if any(not isinstance(item, str) or not item for item in value):
+            raise ValueError("media.extra_args должен быть списком непустых строк")
+        return value
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_mb * 1024 * 1024
+
+
+class RateLimitConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requests_per_minute: int = Field(default=10, gt=0)
+    window_seconds: float = Field(default=60.0, gt=0.0)
+    exempt_owner: bool = False
+
+
+class DatabaseConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: Path = Path("data/bot.db")
+    context_keep: int = Field(default=100, ge=10, le=10000)
+
+
+class LoggingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    level: str = "INFO"
+    dir: Path = Path("logs")
+    filename: str = "bot.log"
+    max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    backup_count: int = Field(default=5, ge=1, le=100)
+
+    @field_validator("level")
+    @classmethod
+    def _normalize_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in LOG_LEVELS:
+            raise ValueError(f"logging.level должен быть одним из {sorted(LOG_LEVELS)}")
+        return level
+
+    @field_validator("filename")
+    @classmethod
+    def _validate_filename(cls, value: str) -> str:
+        if not value or "/" in value or "\\" in value:
+            raise ValueError("logging.filename должен быть именем файла без пути")
+        return value
+
+
+class HealthConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = "0.0.0.0"
+    port: int = Field(default=8080, ge=1, le=65535)
+    llm_ping_ttl_seconds: float = Field(default=60.0, ge=0.0)
+
+
+class AccessConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_check_ttl_seconds: float = Field(default=300.0, gt=0.0)
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    media: MediaConfig = Field(default_factory=MediaConfig)
+    rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    health: HealthConfig = Field(default_factory=HealthConfig)
+    access: AccessConfig = Field(default_factory=AccessConfig)
+    detailed_callback_ttl_seconds: int = Field(default=600, gt=0, le=86400)
+
+
+def load_config(path: str | Path) -> AppConfig:
+    """Загружает и валидирует config.yaml."""
+
+    config_path = Path(path)
+    try:
+        raw_text = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(
+            f"Не найден {config_path}. Скопируйте config.example.yaml в config.yaml и заполните."
+        ) from exc
+    except OSError as exc:
+        raise ConfigError(f"Не удалось прочитать {config_path}: {exc}") from exc
+
+    try:
+        raw: Any = yaml.safe_load(raw_text) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Ошибка синтаксиса YAML в {config_path}: {exc}") from exc
+
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{config_path} должен содержать YAML-объект на верхнем уровне")
+
+    try:
+        return AppConfig.model_validate(raw)
+    except ValidationError as exc:
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors()
+        )
+        raise ConfigError(f"Некорректный {config_path}: {details}") from exc
+
+
+def ensure_runtime_dirs(config: AppConfig) -> None:
+    """Создаёт каталоги, которые нужны приложению."""
+
+    config.database.path.parent.mkdir(parents=True, exist_ok=True)
+    config.logging.dir.mkdir(parents=True, exist_ok=True)
+    config.media.temp_dir.mkdir(parents=True, exist_ok=True)

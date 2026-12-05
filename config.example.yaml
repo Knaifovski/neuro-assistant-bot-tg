@@ -1,0 +1,71 @@
+llm:
+  base_url: https://api.deepseek.com
+  model: deepseek-chat
+  temperature: 0.7
+  timeout_seconds: 30
+
+  # Точные лимиты из ТЗ.
+  max_output_tokens_short: 200
+  max_output_tokens_detailed: 900
+  short_char_limit: 200
+  detailed_char_limit: 1000
+
+  # F-LLM-3: replied_text + последние 5 сообщений истории.
+  history_messages: 5
+  max_input_chars: 4000
+  max_history_chars: 1000
+  max_replied_chars: 1000
+
+  system_prompt: |
+    Ты — личный Telegram-ассистент владельца. Отвечай по-русски, кратко и по делу.
+    Не используй Markdown-разметку. Не выдумывай факты; если не знаешь — скажи об этом.
+
+  detailed_suffix: |
+    Дай развёрнутый, структурированный ответ по существу. Уложись примерно в 1000 символов.
+    Не упоминай, что включён подробный режим.
+
+media:
+  enabled: true
+  max_file_size_mb: 50
+  timeout_seconds: 300
+  probe_timeout_seconds: 60
+  max_height: 720
+  temp_dir: tmp_media
+  ytdlp_path: yt-dlp
+
+  # Необязательно: cookies.txt для Instagram/YouTube (приватный контент, bot-check).
+  cookies_file: ""
+
+  # Необязательно: JS-runtime для YouTube, например "deno" или "node".
+  # Пусто — автоопределение yt-dlp.
+  js_runtimes: ""
+
+  # Дополнительные аргументы yt-dlp (список строк).
+  extra_args: []
+
+rate_limit:
+  requests_per_minute: 10
+  window_seconds: 60
+  exempt_owner: false
+
+database:
+  path: data/bot.db
+  context_keep: 100
+
+logging:
+  level: INFO
+  dir: logs
+  filename: bot.log
+  max_bytes: 10485760
+  backup_count: 5
+
+health:
+  host: 0.0.0.0
+  port: 8080
+  llm_ping_ttl_seconds: 60
+
+access:
+  owner_check_ttl_seconds: 300
+
+# F-LLM-4: TTL inline-кнопки «Подробнее».
+detailed_callback_ttl_seconds: 600

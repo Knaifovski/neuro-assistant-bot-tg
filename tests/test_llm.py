@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from src.config import LLMConfig
+from src.services.llm import LLMService, truncate_text
+from src.utils.errors import LLMError, LLMTimeoutError
+
+
+async def test_short_answer_is_truncated_and_uses_short_token_limit() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen["max_tokens"] = payload["max_tokens"]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "a" * 500}}]},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        answer = await service.complete([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()
+
+    assert seen["max_tokens"] == 200
+    assert len(answer) == 200
+    assert answer.endswith("…")
+
+
+async def test_detailed_answer_uses_detailed_limits() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen["max_tokens"] = payload["max_tokens"]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "b" * 2000}}]},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        answer = await service.complete([{"role": "user", "content": "hi"}], detailed=True)
+    finally:
+        await client.aclose()
+
+    assert seen["max_tokens"] == 900
+    assert len(answer) == 1000
+
+
+async def test_http_error_maps_to_user_reason() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text="rate limited")
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        with pytest.raises(LLMError, match="перегружен"):
+            await service.complete([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()
+
+
+async def test_timeout_maps_to_timeout_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(timeout_seconds=1), "key", client=client)
+    try:
+        with pytest.raises(LLMTimeoutError):
+            await service.complete([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()
+
+
+async def test_ping() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/models"
+        return httpx.Response(200, json={"data": []})
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        assert await service.ping()
+    finally:
+        await client.aclose()
+
+
+def test_truncate_text() -> None:
+    assert truncate_text("short", 10) == "short"
+    assert truncate_text("a" * 20, 10) == "aaaaaaaaa…"
+    assert len(truncate_text("a" * 20, 1)) == 1

@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import sys
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import BotCommand
+from pydantic import ValidationError
+
+from src.config import EnvSettings, ensure_runtime_dirs, load_config
+from src.handlers import callback as callback_handlers
+from src.handlers import commands as command_handlers
+from src.handlers import message as message_handlers
+from src.middlewares.access import AccessMiddleware
+from src.middlewares.context import ContextMiddleware
+from src.middlewares.ratelimit import RateLimitMiddleware
+from src.services.access import AccessService
+from src.services.context import ContextService
+from src.services.database import Database
+from src.services.health import HealthService, start_health_server
+from src.services.llm import LLMService
+from src.services.media import MediaService
+from src.services.ratelimit import RateLimiter
+from src.utils.errors import ConfigError
+from src.utils.logging import configure_logging
+from src.utils.telegram import BotIdentity
+
+logger = logging.getLogger(__name__)
+
+
+async def _purge_loop(database: Database) -> None:
+    while True:
+        await asyncio.sleep(600)
+        try:
+            removed = await database.purge_expired_details(older_than_seconds=3600)
+            if removed:
+                logger.info("expired_details_purged", extra={"removed": removed})
+        except Exception:
+            logger.exception("expired_details_purge_failed")
+
+
+async def main() -> None:
+    try:
+        env = EnvSettings()
+        app_config = load_config(env.config_path)
+        ensure_runtime_dirs(app_config)
+    except ValidationError as exc:
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors()
+        )
+        print(f"Ошибка .env: {details}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except (ConfigError, OSError) as exc:
+        print(f"Ошибка конфигурации: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+    configure_logging(app_config.logging)
+    logger.info(
+        "startup",
+        extra={
+            "owner_id": env.owner_id,
+            "config_path": str(env.config_path),
+            "model": app_config.llm.model,
+        },
+    )
+
+    database = Database(app_config.database.path)
+    await database.connect()
+
+    media = MediaService(app_config.media)
+    await media.cleanup_temp_dir()
+    ytdlp_version = await media.version()
+    if ytdlp_version == "недоступен":
+        logger.warning("ytdlp_unavailable", extra={"path": app_config.media.ytdlp_path})
+    else:
+        logger.info("ytdlp_ready", extra={"version": ytdlp_version})
+
+    llm = LLMService(app_config.llm, env.deepseek_api_key)
+    limiter = RateLimiter(
+        limit=app_config.rate_limit.requests_per_minute,
+        window_seconds=app_config.rate_limit.window_seconds,
+    )
+    context = ContextService(
+        database,
+        app_config.llm,
+        app_config.database.context_keep,
+    )
+
+    session = AiohttpSession(timeout=max(60.0, app_config.media.timeout_seconds))
+    bot = Bot(token=env.bot_token, session=session)
+    try:
+        me = await bot.get_me()
+    except Exception:
+        logger.exception("bot_get_me_failed")
+        await bot.session.close()
+        await database.close()
+        await llm.close()
+        raise
+
+    identity = BotIdentity(id=me.id, username=me.username or "")
+    access = AccessService(
+        bot=bot,
+        owner_id=env.owner_id,
+        cache_ttl_seconds=app_config.access.owner_check_ttl_seconds,
+    )
+    health = HealthService(
+        llm=llm,
+        media=media,
+        temp_dir=app_config.media.temp_dir,
+        ping_ttl_seconds=app_config.health.llm_ping_ttl_seconds,
+    )
+
+    dispatcher = Dispatcher()
+    dispatcher.message.outer_middleware(AccessMiddleware(access, env.owner_id))
+    dispatcher.message.outer_middleware(ContextMiddleware(context))
+    dispatcher.message.outer_middleware(
+        RateLimitMiddleware(limiter, identity, env.owner_id, app_config.rate_limit)
+    )
+    dispatcher.callback_query.outer_middleware(AccessMiddleware(access, env.owner_id))
+
+    dispatcher.include_router(command_handlers.router)
+    dispatcher.include_router(callback_handlers.router)
+    dispatcher.include_router(message_handlers.router)
+
+    dispatcher.workflow_data.update(
+        {
+            "app_config": app_config,
+            "owner_id": env.owner_id,
+            "bot_identity": identity,
+            "access_service": access,
+            "context_service": context,
+            "db": database,
+            "llm_service": llm,
+            "media_service": media,
+            "rate_limiter": limiter,
+            "health_service": health,
+        }
+    )
+
+    try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Начать"),
+                BotCommand(command="help", description="Как пользоваться"),
+                BotCommand(command="health", description="Статус (владелец)"),
+            ]
+        )
+    except TelegramAPIError:
+        logger.warning("set_my_commands_failed", exc_info=True)
+
+    runner = None
+    purge_task: asyncio.Task[None] | None = None
+    try:
+        runner = await start_health_server(
+            health,
+            host=app_config.health.host,
+            port=app_config.health.port,
+        )
+        purge_task = asyncio.create_task(_purge_loop(database), name="purge-loop")
+
+        logger.info(
+            "bot_started",
+            extra={"bot_id": identity.id, "username": identity.username},
+        )
+
+        await dispatcher.start_polling(
+            bot,
+            allowed_updates=["message", "callback_query", "chat_member"],
+            close_bot_session=False,
+        )
+    finally:
+        if purge_task is not None:
+            purge_task.cancel()
+            await asyncio.gather(purge_task, return_exceptions=True)
+        if runner is not None:
+            with contextlib.suppress(Exception):
+                await runner.cleanup()
+        with contextlib.suppress(Exception):
+            await llm.close()
+        with contextlib.suppress(Exception):
+            await database.close()
+        with contextlib.suppress(Exception):
+            await bot.session.close()
+        logger.info("stopped")
+
+
+def run() -> None:
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+    except SystemExit:
+        raise
+    except Exception:
+        logging.getLogger(__name__).exception("fatal_error")
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    run()
