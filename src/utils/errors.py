@@ -39,6 +39,10 @@ class MediaTimeoutError(MediaError):
     default_reason = "скачивание видео превысило лимит времени"
 
 
+class WebError(AppError):
+    default_reason = "не удалось прочитать страницу"
+
+
 def user_reason(exc: BaseException) -> str:
     if isinstance(exc, AppError):
         return exc.user_reason

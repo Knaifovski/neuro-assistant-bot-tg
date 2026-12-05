@@ -14,9 +14,9 @@ def test_load_example_config() -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
 
     assert config.llm.model == "deepseek-chat"
-    assert config.llm.max_output_tokens_short == 200
+    assert config.llm.max_output_tokens_short == 450
     assert config.llm.max_output_tokens_detailed == 900
-    assert config.llm.short_char_limit == 200
+    assert config.llm.short_char_limit == 600
     assert config.llm.detailed_char_limit == 1000
     assert config.llm.history_messages == 5
     assert config.llm.detailed_suffix.strip()
@@ -24,6 +24,10 @@ def test_load_example_config() -> None:
     assert config.media.max_file_size_mb == 50
     assert config.media.max_file_size_bytes == 50 * 1024 * 1024
     assert config.media.timeout_seconds == 300
+
+    assert config.web.enabled
+    assert config.web.max_chars == 12000
+    assert config.web.max_bytes == 2 * 1024 * 1024
 
     assert config.rate_limit.requests_per_minute == 10
     assert config.logging.max_bytes == 10 * 1024 * 1024

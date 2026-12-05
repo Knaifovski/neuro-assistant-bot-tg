@@ -12,8 +12,10 @@ logs
 tmp_media
 .env
 .env.*
+.env.bak
 !.env.example
 config.yaml
+config.yaml.bak
 cookies.txt
 TechnicalSolution.txt
 tests

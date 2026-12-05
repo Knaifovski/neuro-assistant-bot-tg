@@ -2,7 +2,9 @@
 .env.*
 !.env.example
 config.yaml
+config.yaml.bak
 cookies.txt
+.env.bak
 
 data/
 logs/

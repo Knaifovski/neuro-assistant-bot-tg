@@ -73,6 +73,7 @@ class ContextService:
         current_text: str,
         replied_text: str | None = None,
         detailed: bool = False,
+        extra_context: str | None = None,
     ) -> BuiltPrompt:
         messages: list[dict[str, str]] = [
             {"role": "system", "content": self._config.system_prompt.strip()}
@@ -90,14 +91,15 @@ class ContextService:
             )
 
         current = (current_text or "").strip()[: self._config.max_input_chars]
+        sections: list[str] = []
         if replied_text:
             replied = replied_text.strip()[: self._config.max_replied_chars]
-            current = (
-                "Сообщение, на которое отвечают:\n"
-                f"{replied}\n\n"
-                "Запрос:\n"
-                f"{current}"
-            )
+            sections.append(f"Сообщение, на которое отвечают:\n{replied}")
+        if extra_context:
+            sections.append(extra_context.strip())
+        if sections:
+            sections.append(f"Запрос пользователя:\n{current}")
+            current = "\n\n".join(sections)
 
         if detailed and self._config.detailed_suffix.strip():
             current = f"{current}\n\n{self._config.detailed_suffix.strip()}"

@@ -18,7 +18,7 @@ async def test_short_answer_is_truncated_and_uses_short_token_limit() -> None:
         seen["max_tokens"] = payload["max_tokens"]
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": "a" * 500}}]},
+            json={"choices": [{"message": {"content": "a" * 1000}}]},
         )
 
     client = httpx.AsyncClient(
@@ -31,8 +31,8 @@ async def test_short_answer_is_truncated_and_uses_short_token_limit() -> None:
     finally:
         await client.aclose()
 
-    assert seen["max_tokens"] == 200
-    assert len(answer) == 200
+    assert seen["max_tokens"] == 450
+    assert len(answer) == 600
     assert answer.endswith("…")
 
 
@@ -113,3 +113,21 @@ def test_truncate_text() -> None:
     assert truncate_text("short", 10) == "short"
     assert truncate_text("a" * 20, 10) == "aaaaaaaaa…"
     assert len(truncate_text("a" * 20, 1)) == 1
+
+
+def test_truncate_text_prefers_sentence_boundary() -> None:
+    text = "Первое предложение. Второе предложение, которое уже не влезает целиком."
+    truncated = truncate_text(text, 35)
+
+    assert len(truncated) <= 40
+    assert truncated.endswith("…")
+    assert "Первое предложение" in truncated
+    assert "не влезает" not in truncated
+
+
+def test_truncate_text_prefers_word_boundary() -> None:
+    truncated = truncate_text("слово " * 30, 40)
+
+    assert len(truncated) <= 40
+    assert truncated.endswith("…")
+    assert not truncated.endswith(" сло…")

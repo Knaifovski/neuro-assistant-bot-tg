@@ -128,3 +128,19 @@ def test_payload_json_roundtrip() -> None:
     ]
     raw = ContextService.messages_to_json(messages)
     assert ContextService.messages_from_json(raw) == messages
+
+
+def test_build_prompt_includes_web_context() -> None:
+    config = LLMConfig(history_messages=5, system_prompt="SYSTEM")
+    service = ContextService(database=None, config=config, context_keep=100)  # type: ignore[arg-type]
+
+    prompt = service.build_messages(
+        history=[],
+        current_text="это че за игра",
+        extra_context="URL: https://example.com\nТекст страницы: Put Out The Sun",
+    )
+
+    content = prompt.messages[-1]["content"]
+    assert "Put Out The Sun" in content
+    assert "это че за игра" in content
+    assert "Запрос пользователя:" in content

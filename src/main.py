@@ -25,6 +25,7 @@ from src.services.health import HealthService, start_health_server
 from src.services.llm import LLMService
 from src.services.media import MediaService
 from src.services.ratelimit import RateLimiter
+from src.services.web import WebService
 from src.utils.errors import ConfigError
 from src.utils.logging import configure_logging
 from src.utils.telegram import BotIdentity
@@ -81,6 +82,7 @@ async def main() -> None:
         logger.info("ytdlp_ready", extra={"version": ytdlp_version})
 
     llm = LLMService(app_config.llm, env.deepseek_api_key)
+    web = WebService(app_config.web)
     limiter = RateLimiter(
         limit=app_config.rate_limit.requests_per_minute,
         window_seconds=app_config.rate_limit.window_seconds,
@@ -137,6 +139,7 @@ async def main() -> None:
             "db": database,
             "llm_service": llm,
             "media_service": media,
+            "web_service": web,
             "rate_limiter": limiter,
             "health_service": health,
         }
@@ -182,6 +185,8 @@ async def main() -> None:
                 await runner.cleanup()
         with contextlib.suppress(Exception):
             await llm.close()
+        with contextlib.suppress(Exception):
+            await web.close()
         with contextlib.suppress(Exception):
             await database.close()
         with contextlib.suppress(Exception):

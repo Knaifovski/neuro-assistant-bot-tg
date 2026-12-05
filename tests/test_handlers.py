@@ -6,10 +6,12 @@ from types import SimpleNamespace
 import pytest
 
 from src.config import load_config
-from src.handlers.message import _handle_llm, _handle_media
+from src.handlers.message import _handle_llm, _handle_media, _handle_web, handle_message
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.media import DownloadedMedia
+from src.services.web import WebPage
+from src.utils.telegram import BotIdentity
 from src.utils.texts import DETAIL_CALLBACK_PREFIX
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -203,3 +205,112 @@ async def test_media_download_sends_video_and_cleans_up(
 
     history = await database.get_history(100, limit=10)
     assert history[-1].text == "[Видео: Test video]"
+
+
+class FakeWebService:
+    def __init__(self, page: WebPage) -> None:
+        self.page = page
+        self.calls: list[str] = []
+
+    async def fetch(self, url: str) -> WebPage:
+        self.calls.append(url)
+        return self.page
+
+
+async def test_web_page_context_goes_to_llm_and_detailed_payload(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    llm = FakeLLM()
+    page = WebPage(
+        url="https://example.com/game",
+        final_url="https://example.com/game",
+        title="Put Out The Sun",
+        text="Put Out The Sun — симулятор про пришельцев, которые тушат Солнце.",
+    )
+    web = FakeWebService(page)
+    message = FakeMessage("https://example.com/game это че за игра")
+
+    await _handle_web(
+        message,
+        url="https://example.com/game",
+        text="https://example.com/game это че за игра",
+        web_service=web,  # type: ignore[arg-type]
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert web.calls == ["https://example.com/game"]
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "Put Out The Sun — симулятор" in prompt
+    assert "это че за игра" in prompt
+    assert "недоверенные данные" in prompt
+
+    assert message.replies[0].text == "Короткий ответ"
+    markup = message.reply_kwargs[0]["reply_markup"]
+    callback_data = markup.inline_keyboard[0][0].callback_data
+    assert callback_data.startswith(DETAIL_CALLBACK_PREFIX)
+
+    request_id = callback_data[len(DETAIL_CALLBACK_PREFIX) :]
+    request = await database.get_detailed_request(request_id)
+    assert request is not None
+    assert "Put Out The Sun — симулятор" in request.payload
+
+
+async def test_web_url_without_question_asks_for_summary(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    llm = FakeLLM()
+    page = WebPage(
+        url="https://example.com/article",
+        final_url="https://example.com/article",
+        title="Статья",
+        text="Текст статьи про что-то важное.",
+    )
+    web = FakeWebService(page)
+    message = FakeMessage("@TestBot https://example.com/article")
+
+    await _handle_web(
+        message,
+        url="https://example.com/article",
+        text="@TestBot https://example.com/article",
+        web_service=web,  # type: ignore[arg-type]
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "Кратко расскажи, что это за страница" in prompt
+
+
+async def test_handle_message_routes_generic_url_to_web(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    llm = FakeLLM()
+    page = WebPage(
+        url="https://example.com/article",
+        final_url="https://example.com/article",
+        title="Статья",
+        text="Текст статьи про что-то важное.",
+    )
+    web = FakeWebService(page)
+    message = FakeMessage("https://example.com/article это что?")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=web,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert web.calls == ["https://example.com/article"]
+    assert "Текст статьи" in llm.calls[-1][0][-1]["content"]

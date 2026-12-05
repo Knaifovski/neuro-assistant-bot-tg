@@ -8,17 +8,9 @@ import httpx
 
 from src.config import LLMConfig
 from src.utils.errors import LLMError, LLMTimeoutError
+from src.utils.text import truncate_text
 
 logger = logging.getLogger(__name__)
-
-
-def truncate_text(text: str, limit: int) -> str:
-    text = (text or "").strip()
-    if len(text) <= limit:
-        return text
-    if limit <= 1:
-        return text[:limit]
-    return text[: limit - 1].rstrip() + "…"
 
 
 class LLMService:
@@ -110,7 +102,9 @@ class LLMService:
 
         try:
             data = response.json()
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+            finish_reason = choice.get("finish_reason")
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             logger.warning("llm_invalid_response", extra={"body": response.text[:500]})
             raise LLMError("некорректный ответ LLM") from exc
@@ -118,7 +112,18 @@ class LLMService:
         if not isinstance(content, str) or not content.strip():
             raise LLMError("LLM вернул пустой ответ")
 
+        if finish_reason == "length":
+            logger.warning(
+                "llm_response_hit_token_limit",
+                extra={"detailed": detailed, "max_tokens": max_tokens},
+            )
+
         answer = truncate_text(content, char_limit)
+        if len(content.strip()) > char_limit:
+            logger.info(
+                "llm_answer_char_truncated",
+                extra={"detailed": detailed, "original_chars": len(content.strip()), "limit": char_limit},
+            )
         logger.debug(
             "llm_completed",
             extra={"detailed": detailed, "chars": len(answer), "max_tokens": max_tokens},
