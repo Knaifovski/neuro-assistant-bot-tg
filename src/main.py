@@ -104,7 +104,11 @@ async def main() -> None:
         await llm.close()
         raise
 
-    identity = BotIdentity(id=me.id, username=me.username or "")
+    identity = BotIdentity(
+        id=me.id,
+        username=me.username or "",
+        first_name=me.first_name or "",
+    )
     access = AccessService(
         bot=bot,
         owner_id=env.owner_id,

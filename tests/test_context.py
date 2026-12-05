@@ -7,6 +7,7 @@ import pytest
 from src.config import LLMConfig
 from src.services.context import ContextService
 from src.services.database import Database
+from src.utils.telegram import BotIdentity
 
 
 @pytest.fixture
@@ -90,6 +91,7 @@ def test_build_prompt_uses_reply_and_detailed_suffix() -> None:
         history_messages=5,
         system_prompt="SYSTEM",
         detailed_suffix="SUFFIX",
+        persona_prompt="",
     )
     service = ContextService(database=None, config=config, context_keep=100)  # type: ignore[arg-type]
 
@@ -144,3 +146,28 @@ def test_build_prompt_includes_web_context() -> None:
     assert "Put Out The Sun" in content
     assert "это че за игра" in content
     assert "Запрос пользователя:" in content
+
+
+def test_system_prompt_contains_bot_identity_and_persona() -> None:
+    config = LLMConfig(
+        assistant_name="Сашка",
+        assistant_aliases=["Сашенька", "Сандалик"],
+        persona_prompt="PERSONA",
+        system_prompt="RULES",
+    )
+    service = ContextService(database=None, config=config, context_keep=100)  # type: ignore[arg-type]
+
+    prompt = service.build_messages(
+        history=[],
+        current_text="привет",
+        bot_identity=BotIdentity(id=1, username="TestBot", first_name="Тест"),
+    )
+
+    system = prompt.messages[0]["content"]
+    assert "@TestBot" in system
+    assert "Сашка" in system
+    assert "Сашенька" in system
+    assert "Сандалик" in system
+    assert "PERSONA" in system
+    assert "RULES" in system
+    assert "не отрицай" in system.lower()

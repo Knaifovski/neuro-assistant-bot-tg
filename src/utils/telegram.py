@@ -22,6 +22,7 @@ DETAILED_WORDS_RE = re.compile(
 class BotIdentity:
     id: int
     username: str
+    first_name: str = ""
 
 
 def message_text(message: Message) -> str:

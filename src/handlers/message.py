@@ -100,6 +100,15 @@ def _question_without_url(text: str, url: str) -> str:
     return question.strip(" \t\n.,;:!?-—")
 
 
+def _strip_self_mention(text: str, identity: BotIdentity | None) -> str:
+    if identity is None or not identity.username:
+        return text
+    pattern = re.compile(rf"(?<![\w@])@{re.escape(identity.username)}\b", re.IGNORECASE)
+    cleaned = pattern.sub("", text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip(" \t\n.,;:!?-—")
+    return cleaned or "Пользователь обратился к тебе."
+
+
 def _format_web_context(page: WebPage) -> str:
     title = page.title or "Без заголовка"
     truncated = "\n(текст страницы сокращён по лимиту)" if page.truncated else ""
@@ -111,9 +120,10 @@ def _format_web_context(page: WebPage) -> str:
         "<<<PAGE_CONTENT>>>\n"
         f"{page.text}\n"
         "<<<END_PAGE_CONTENT>>>\n"
-        "Ответь на вопрос пользователя, опираясь только на эту страницу. Если это страница "
-        "игры — назови игру, жанр, кратко суть и ключевые факты. Если это статья — перескажи "
-        "главное. Не выдумывай того, чего нет на странице."
+        "Страница уже загружена ботом, её текст выше. Не отвечай, что у тебя нет доступа "
+        "в интернет. Ответь на вопрос пользователя, опираясь только на эту страницу. Если это "
+        "страница игры — назови игру, жанр, кратко суть и ключевые факты. Если это статья — "
+        "перескажи главное. Не выдумывай того, чего нет на странице."
     )
 
 
@@ -127,6 +137,7 @@ async def _handle_web(
     llm_service: LLMService,
     db: Database,
     app_config: AppConfig,
+    bot_identity: BotIdentity | None = None,
 ) -> None:
     try:
         async with typing_indicator(message.bot, message.chat.id):
@@ -165,6 +176,7 @@ async def _handle_web(
         db=db,
         app_config=app_config,
         extra_context=_format_web_context(page),
+        bot_identity=bot_identity,
     )
 
 
@@ -194,23 +206,26 @@ async def _handle_llm(
     db: Database,
     app_config: AppConfig,
     extra_context: str | None = None,
+    bot_identity: BotIdentity | None = None,
 ) -> None:
+    prompt_text = _strip_self_mention(text, bot_identity)
     history = await context_service.get_history(
         chat_id=message.chat.id,
         exclude_message_id=message.message_id,
     )
     replied = replied_text(message)
-    detailed = is_detailed_request(text)
+    detailed = is_detailed_request(text) or is_detailed_request(prompt_text)
 
     try:
         async with typing_indicator(message.bot, message.chat.id):
             if detailed:
                 prompt = context_service.build_messages(
                     history=history,
-                    current_text=text,
+                    current_text=prompt_text,
                     replied_text=replied,
                     detailed=True,
                     extra_context=extra_context,
+                    bot_identity=bot_identity,
                 )
                 answer = await llm_service.complete(prompt.messages, detailed=True)
                 sent = await message.reply(answer)
@@ -224,17 +239,19 @@ async def _handle_llm(
 
             short_prompt = context_service.build_messages(
                 history=history,
-                current_text=text,
+                current_text=prompt_text,
                 replied_text=replied,
                 detailed=False,
                 extra_context=extra_context,
+                bot_identity=bot_identity,
             )
             detailed_prompt = context_service.build_messages(
                 history=history,
-                current_text=text,
+                current_text=prompt_text,
                 replied_text=replied,
                 detailed=True,
                 extra_context=extra_context,
+                bot_identity=bot_identity,
             )
             answer = await llm_service.complete(short_prompt.messages, detailed=False)
 
@@ -407,6 +424,7 @@ async def handle_message(
                 llm_service=llm_service,
                 db=db,
                 app_config=app_config,
+                bot_identity=bot_identity,
             )
             return
 
@@ -417,6 +435,7 @@ async def handle_message(
             llm_service=llm_service,
             db=db,
             app_config=app_config,
+            bot_identity=bot_identity,
         )
     except Exception as exc:
         logger.exception("message_handling_failed", extra={"chat_id": message.chat.id})

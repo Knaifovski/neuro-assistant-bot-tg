@@ -5,6 +5,7 @@ from typing import Any
 
 from src.config import LLMConfig
 from src.services.database import Database, StoredMessage
+from src.utils.telegram import BotIdentity
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,43 @@ class ContextService:
             exclude_message_id=exclude_message_id,
         )
 
+    def _build_system_prompt(self, bot_identity: BotIdentity | None) -> str:
+        parts: list[str] = []
+
+        if bot_identity is not None:
+            username = (
+                f"@{bot_identity.username}" if bot_identity.username else "Telegram-бот"
+            )
+            names: list[str] = [self._config.assistant_name]
+            names.extend(self._config.assistant_aliases)
+            if bot_identity.first_name:
+                names.append(bot_identity.first_name)
+
+            unique_names: list[str] = []
+            seen: set[str] = set()
+            for name in names:
+                normalized = name.strip().casefold()
+                if normalized and normalized not in seen:
+                    seen.add(normalized)
+                    unique_names.append(name.strip())
+
+            names_text = ", ".join(unique_names)
+            parts.append(
+                f"Ты — {username}. Твоё имя: {names_text}. "
+                "Если пользователь обращается по этому username или этим именам — "
+                "он обращается к тебе. Ты не сторонний бот: не отрицай своё имя и username."
+            )
+
+        persona = self._config.persona_prompt.strip()
+        if persona:
+            parts.append(persona)
+
+        rules = self._config.system_prompt.strip()
+        if rules:
+            parts.append(rules)
+
+        return "\n\n".join(parts)
+
     def build_messages(
         self,
         *,
@@ -74,9 +112,10 @@ class ContextService:
         replied_text: str | None = None,
         detailed: bool = False,
         extra_context: str | None = None,
+        bot_identity: BotIdentity | None = None,
     ) -> BuiltPrompt:
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": self._config.system_prompt.strip()}
+            {"role": "system", "content": self._build_system_prompt(bot_identity)}
         ]
 
         for item in history[-self._config.history_messages :]:

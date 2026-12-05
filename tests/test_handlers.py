@@ -145,6 +145,31 @@ async def test_detailed_trigger_has_no_button(database: Database) -> None:
     assert llm.calls[-1][1] is True
 
 
+async def test_self_mention_is_stripped_from_prompt(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    llm = FakeLLM()
+    message = FakeMessage("@TestBot привет сашка")
+
+    await _handle_llm(
+        message,
+        text="@TestBot привет сашка",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        bot_identity=BotIdentity(id=1, username="TestBot", first_name="Тест"),
+    )
+
+    prompt = llm.calls[-1][0]
+    user_content = prompt[-1]["content"]
+    system_content = prompt[0]["content"]
+    assert "@TestBot" not in user_content
+    assert "привет сашка" in user_content
+    assert "@TestBot" in system_content
+    assert "Сашка" in system_content
+
+
 class FakeMediaService:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -248,6 +273,7 @@ async def test_web_page_context_goes_to_llm_and_detailed_payload(
     assert "Put Out The Sun — симулятор" in prompt
     assert "это че за игра" in prompt
     assert "недоверенные данные" in prompt
+    assert "Не отвечай, что у тебя нет доступа" in prompt
 
     assert message.replies[0].text == "Короткий ответ"
     markup = message.reply_kwargs[0]["reply_markup"]
