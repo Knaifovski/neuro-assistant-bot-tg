@@ -507,7 +507,8 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 Если меняете `health.port`, обновите URL в `healthcheck` в `docker-compose.yml`.
 
 Почему решения приняты именно так — в [docs/DECISIONS.md](docs/DECISIONS.md)
-(журнал решений: контекст, дайджест, роутер, музыка, история чата).
+(журнал решений: контекст, дайджест, роутер, музыка, история чата). Значимые изменения
+поведения, конфига, схемы БД и роутинга фиксируются там же.
 
 Ключи `max_output_tokens_short`, `max_output_tokens_detailed`, `detailed_suffix` названы
 так же, как в ТЗ.
