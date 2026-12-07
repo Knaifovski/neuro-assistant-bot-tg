@@ -25,17 +25,35 @@ from src.utils.texts import (
 
 logger = logging.getLogger(__name__)
 
-_COUNT_RE = re.compile(
-    r"(?:саммари|сводк\w*|дайджест\w*)\s+по\s+(?:последним\s+)?"
+_COUNT_PO_RE = re.compile(
+    r"(?:саммари|сводк\w*|дайджест\w*)\s+по\s+(?:последн\w+\s+)?"
     r"(?:(?P<count>\d+)\s*(?:сообщени\w*)?|(?P<word>сообщени\w*))",
     re.IGNORECASE,
 )
+_COUNT_LAST_RE = re.compile(
+    r"(?:саммари|сводк\w*|дайджест\w*)\s+(?:за\s+)?(?:последн\w+\s+)?"
+    r"(?P<count>\d+)\s+сообщени\w*",
+    re.IGNORECASE,
+)
+_COUNT_WORD_RE = re.compile(
+    r"(?:саммари|сводк\w*|дайджест\w*)\s+(?:(?:по|за)\s+)?"
+    r"(?:последн\w+\s+)?сообщени\w*",
+    re.IGNORECASE,
+)
 _COUNT_ANY_RE = re.compile(
-    r"по\s+(?:последним\s+)?(?P<count>\d+)\s+сообщени\w*",
+    r"(?:по|за)\s+(?:последн\w+\s+)?(?P<count>\d+)\s+сообщени\w*",
+    re.IGNORECASE,
+)
+_COUNT_LAST_ANY_RE = re.compile(
+    r"последн\w+\s+(?P<count>\d+)\s+сообщени\w*",
     re.IGNORECASE,
 )
 _COUNT_WORD_ANY_RE = re.compile(
-    r"по\s+(?:последним\s+)?сообщени\w*",
+    r"(?:по|за)\s+(?:последн\w+\s+)?сообщени\w*",
+    re.IGNORECASE,
+)
+_COUNT_LAST_WORD_ANY_RE = re.compile(
+    r"последн\w+\s+сообщени\w*",
     re.IGNORECASE,
 )
 
@@ -149,11 +167,14 @@ class DigestService:
             return None
 
         trigger = self._find_trigger(normalized)
-        count_match = _COUNT_RE.search(normalized)
+        count_match = _COUNT_PO_RE.search(normalized) or _COUNT_LAST_RE.search(normalized)
         if count_match is not None:
             if not self._config.summary_by_count_enabled:
                 # Считаем это обычным дайджестом, без режима «по N».
-                return DigestRequest(trigger=count_match.group(0), period=self.parse_period(normalized))
+                return DigestRequest(
+                    trigger=count_match.group(0),
+                    period=self.parse_period(normalized),
+                )
             count_raw = count_match.group("count")
             if count_raw is not None:
                 return DigestRequest(
@@ -163,13 +184,23 @@ class DigestService:
             return DigestRequest(trigger=count_match.group(0), count_error=True)
 
         if trigger is not None:
-            count_any = _COUNT_ANY_RE.search(normalized)
+            count_any = _COUNT_ANY_RE.search(normalized) or _COUNT_LAST_ANY_RE.search(
+                normalized
+            )
             if count_any is not None and self._config.summary_by_count_enabled:
                 return DigestRequest(
                     trigger=trigger,
                     count=int(count_any.group("count")),
                 )
-            if _COUNT_WORD_ANY_RE.search(normalized) and self._config.summary_by_count_enabled:
+            has_count_word = any(
+                pattern.search(normalized)
+                for pattern in (
+                    _COUNT_WORD_ANY_RE,
+                    _COUNT_LAST_WORD_ANY_RE,
+                    _COUNT_WORD_RE,
+                )
+            )
+            if has_count_word and self._config.summary_by_count_enabled:
                 return DigestRequest(trigger=trigger, count_error=True)
             return DigestRequest(trigger=trigger, period=self.parse_period(normalized))
 

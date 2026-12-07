@@ -637,7 +637,7 @@ async def test_digest_trigger_replies_and_stores_bot_message(database: Database)
             author_name="Иван",
         )
 
-    message = FakeMessage("дайджест", message_id=10)
+    message = FakeMessage("дай саммари за последние 5 сообщений", message_id=10)
     await handle_message(
         message,
         bot_identity=BotIdentity(id=1, username="TestBot"),

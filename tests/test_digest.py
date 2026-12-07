@@ -122,10 +122,41 @@ def test_extract_request_prioritizes_count_over_period() -> None:
     assert service.extract_request("просто вопрос") is None
 
 
+def test_extract_request_supports_last_messages_phrasing() -> None:
+    service = make_service(database=None)  # type: ignore[arg-type]
+
+    cases = {
+        "дай саммари за последние 300 сообщений": 300,
+        "саммари за 50 сообщений": 50,
+        "саммари последние 50 сообщений": 50,
+        "дайджест за последние 100 сообщений": 100,
+        "сводка по последним 100": 100,
+        "саммари по 300 сообщениям": 300,
+        "что я пропустил за последние 50 сообщений": 50,
+        "что я пропустил последние 50 сообщений": 50,
+    }
+    for text, expected in cases.items():
+        request = service.extract_request(text)
+        assert request is not None, text
+        assert request.count == expected, text
+        assert request.period is None, text
+
+    # «за 2 часа» — это период, а не количество сообщений.
+    request = service.extract_request("саммари за 2 часа")
+    assert request is not None
+    assert request.count is None
+    assert request.period is not None
+    assert request.period.label == "2 часа"
+
+
 def test_extract_request_count_parse_error() -> None:
     service = make_service(database=None)  # type: ignore[arg-type]
 
     request = service.extract_request("саммари по сообщениям")
+    assert request is not None
+    assert request.count_error is True
+
+    request = service.extract_request("саммари за последние сообщения")
     assert request is not None
     assert request.count_error is True
 
