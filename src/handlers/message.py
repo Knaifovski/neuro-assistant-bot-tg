@@ -305,6 +305,8 @@ async def _handle_music(
             selected = await music_service.select(request.query, tracks, llm_service)
             if not selected:
                 raise MusicNotFound(request.query)
+            if app_config.music.best_only:
+                selected = selected[:1]
 
         total = len(selected)
         sent_count = 0

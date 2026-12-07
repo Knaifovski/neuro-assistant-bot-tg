@@ -277,6 +277,8 @@ class MusicConfig(BaseModel):
         ]
     )
     search_count: int = Field(default=8, ge=1, le=20)
+    # Отправлять только один лучший трек. max_tracks используется, если выключено.
+    best_only: bool = True
     max_tracks: int = Field(default=3, ge=1, le=10)
     llm_rerank: bool = True
     min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)

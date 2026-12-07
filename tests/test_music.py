@@ -18,6 +18,7 @@ from src.services.music import (
     MusicRequest,
     MusicService,
     MusicTrack,
+    dedupe_tracks,
     score_track,
 )
 
@@ -158,6 +159,55 @@ def test_local_score_prefers_title_match() -> None:
     assert score_track(query, right) >= 0.35
 
 
+def test_dedupe_tracks_merges_same_song() -> None:
+    tracks = [
+        MusicTrack(
+            "1",
+            "https://e/1",
+            "Звание (Prod. By Mulstain)",
+            "kme_dota",
+            118,
+        ),
+        MusicTrack(
+            "2",
+            "https://e/2",
+            "Звание",
+            "kme_dota - Topic",
+            118,
+        ),
+        MusicTrack(
+            "3",
+            "https://e/3",
+            "Джентльмены",
+            "kme_dota - Topic",
+            126,
+        ),
+    ]
+
+    deduped = dedupe_tracks("kme dota звание", tracks)
+    assert len(deduped) == 2
+    assert sum("Звание" in track.title for track in deduped) == 1
+    assert deduped[-1].id == "3"
+
+
+def test_dedupe_tracks_matches_artist_in_title() -> None:
+    tracks = [
+        MusicTrack("1", "https://e/1", "kme dota - Звание", "kme_dota", 118),
+        MusicTrack("2", "https://e/2", "Звание", "kme_dota - Topic", 118),
+    ]
+
+    assert len(dedupe_tracks("kme dota звание", tracks)) == 1
+
+
+def test_dedupe_tracks_keeps_different_durations() -> None:
+    tracks = [
+        MusicTrack("1", "https://e/1", "Song", "Artist A", 100),
+        MusicTrack("2", "https://e/2", "Song", "Artist B", 200),
+    ]
+
+    assert len(dedupe_tracks("song", tracks)) == 2
+
+
 async def test_select_local_fallback() -> None:
     config = MusicConfig(llm_rerank=False)
     service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
@@ -204,7 +254,7 @@ def test_parse_search_results() -> None:
 
 
 def test_parse_llm_selection_filters_confidence_and_unknown_ids() -> None:
-    config = MusicConfig(max_tracks=3, min_confidence=0.55)
+    config = MusicConfig(best_only=False, max_tracks=3, min_confidence=0.55)
     service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
     candidates = [
         MusicTrack("1", "https://e/1", "One", "A", 100),
@@ -239,7 +289,7 @@ def test_pick_audio_file(tmp_path: Path) -> None:
 
 
 async def test_select_uses_llm_ranking() -> None:
-    config = MusicConfig(llm_rerank=True, min_confidence=0.5, max_tracks=2)
+    config = MusicConfig(best_only=False, llm_rerank=True, min_confidence=0.5, max_tracks=2)
     service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
     tracks = [
         MusicTrack("1", "https://e/1", "Первый", "A", 100),
@@ -261,6 +311,32 @@ async def test_select_uses_llm_ranking() -> None:
 
     selected = await service.select("запрос", tracks, FakeRankLLM())  # type: ignore[arg-type]
     assert [track.id for track in selected] == ["2", "3"]
+
+
+async def test_select_best_only_returns_highest_llm_confidence() -> None:
+    config = MusicConfig(best_only=True, llm_rerank=True, min_confidence=0.5, max_tracks=3)
+    service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
+    tracks = [
+        MusicTrack("1", "https://e/1", "Первый", "A", 100),
+        MusicTrack("2", "https://e/2", "Второй", "B", 100),
+        MusicTrack("3", "https://e/3", "Третий", "C", 100),
+    ]
+
+    class FakeRankLLM:
+        async def complete_raw(self, messages, **kwargs):
+            return json.dumps(
+                {
+                    "matches": [
+                        {"id": "2", "confidence": 0.80},
+                        {"id": "1", "confidence": 0.95},
+                        {"id": "3", "confidence": 0.70},
+                    ],
+                    "reason": "test",
+                }
+            )
+
+    selected = await service.select("запрос", tracks, FakeRankLLM())  # type: ignore[arg-type]
+    assert [track.id for track in selected] == ["1"]
 
 
 async def test_select_falls_back_to_local_on_bad_llm_json() -> None:
@@ -302,16 +378,15 @@ async def test_music_handler_sends_audio_and_schedules_deletion(
         app_config=config,
     )
 
-    assert len(message.audios) == 2
+    assert len(message.audios) == 1
     assert message.audios[0]["title"] == "Первый"
-    assert message.audios[1]["title"] == "Второй"
     assert all(sent.deleted for sent in message.replies)
-    assert len(music.cleaned) == 2
+    assert len(music.cleaned) == 1
     assert (100, "typing") in message.bot.actions
     assert (100, "upload_voice") in message.bot.actions
 
     due = await database.get_due_deletions(now=time.time() + 700)
-    assert len(due) == 2
+    assert len(due) == 1
 
 
 async def test_music_handler_shows_download_error(
