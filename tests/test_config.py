@@ -21,7 +21,8 @@ def test_load_example_config() -> None:
     assert config.llm.history_messages == 5
     assert config.llm.assistant_name == "Сашка"
     assert "Сандалик" in config.llm.assistant_aliases
-    assert config.llm.persona_prompt.strip()
+    assert "свой человек" in config.llm.persona_prompt
+    assert "даркнет" in config.llm.persona_prompt
     assert config.llm.detailed_suffix.strip()
 
     assert config.media.max_file_size_mb == 50
