@@ -26,6 +26,7 @@ from src.services.llm import LLMService
 from src.services.media import MediaService
 from src.services.music import MusicService
 from src.services.ratelimit import RateLimiter
+from src.services.vision import VisionService
 from src.services.web import WebService
 from src.utils.errors import ConfigError
 from src.utils.logging import configure_logging
@@ -127,6 +128,11 @@ async def main() -> None:
         logger.info("ytdlp_ready", extra={"version": ytdlp_version})
 
     llm = LLMService(app_config.llm, env.deepseek_api_key)
+    vision = VisionService(
+        app_config.vision,
+        env.deepseek_api_key,
+        app_config.llm.base_url,
+    )
     web = WebService(app_config.web)
     music = MusicService(app_config.music, app_config.media)
     limiter = RateLimiter(
@@ -148,6 +154,7 @@ async def main() -> None:
         await bot.session.close()
         await database.close()
         await llm.close()
+        await vision.close()
         raise
 
     identity = BotIdentity(
@@ -188,6 +195,7 @@ async def main() -> None:
             "context_service": context,
             "db": database,
             "llm_service": llm,
+            "vision_service": vision,
             "media_service": media,
             "web_service": web,
             "music_service": music,
@@ -244,6 +252,8 @@ async def main() -> None:
                 await runner.cleanup()
         with contextlib.suppress(Exception):
             await llm.close()
+        with contextlib.suppress(Exception):
+            await vision.close()
         with contextlib.suppress(Exception):
             await web.close()
         with contextlib.suppress(Exception):

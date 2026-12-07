@@ -13,6 +13,7 @@ from src.utils.telegram import (
     BotIdentity,
     is_addressed_to_bot,
     is_command,
+    message_has_media,
     message_text,
     should_ignore_sender,
 )
@@ -46,7 +47,9 @@ class RateLimitMiddleware(BaseMiddleware):
     ) -> Any:
         if not isinstance(event, Message):
             return await handler(event, data)
-        if should_ignore_sender(event) or is_command(event) or not message_text(event):
+        if should_ignore_sender(event) or is_command(event):
+            return await handler(event, data)
+        if not message_text(event) and not message_has_media(event):
             return await handler(event, data)
         if not is_addressed_to_bot(event, self._identity):
             return await handler(event, data)

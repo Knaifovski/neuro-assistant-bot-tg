@@ -23,6 +23,10 @@ class LLMTimeoutError(LLMError):
     default_reason = "LLM не ответил вовремя"
 
 
+class VisionError(AppError):
+    default_reason = "не удалось разобрать стикер"
+
+
 class MediaError(AppError):
     default_reason = "не удалось скачать видео"
 

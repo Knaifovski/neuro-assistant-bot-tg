@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from io import BytesIO
 from typing import Any
 
 from aiogram import Router
@@ -25,8 +26,9 @@ from src.services.music import (
     MusicTimeout,
     MusicTooLarge,
 )
+from src.services.vision import VisionService
 from src.services.web import WebPage, WebService, extract_first_url
-from src.utils.errors import AppError, MediaTooLargeError, fallback_message
+from src.utils.errors import AppError, MediaTooLargeError, VisionError, fallback_message
 from src.utils.telegram import (
     BotIdentity,
     chat_action,
@@ -37,6 +39,7 @@ from src.utils.telegram import (
     replied_text,
     should_ignore_sender,
     typing_indicator,
+    unsupported_media_kind,
 )
 from src.utils.texts import (
     DETAIL_CALLBACK_PREFIX,
@@ -47,6 +50,14 @@ from src.utils.texts import (
     MUSIC_DOWNLOADING_TEMPLATE,
     MUSIC_EMPTY_QUERY_TEMPLATE,
     MUSIC_SEARCHING_TEXT,
+    STICKER_ANIMATED_NO_EMOJI_TEXT,
+    STICKER_DEFAULT_PROMPT,
+    STICKER_DOWNLOAD_FAILED_TEXT,
+    STICKER_EMOJI_CONTEXT_TEMPLATE,
+    STICKER_IMAGE_CONTEXT_TEMPLATE,
+    STICKER_VIDEO_NO_EMOJI_TEXT,
+    STICKER_VISION_FAILED_TEXT,
+    UNSUPPORTED_MEDIA_TEXT,
 )
 
 logger = logging.getLogger(__name__)
@@ -108,19 +119,38 @@ async def _reply_fallback(user_message: Message, exc: BaseException) -> None:
         logger.warning("fallback_reply_failed", exc_info=True)
 
 
+async def _safe_reply(user_message: Message, text: str) -> None:
+    try:
+        await user_message.reply(text)
+    except TelegramAPIError:
+        logger.warning("sticker_reply_failed", exc_info=True)
+
+
 def _question_without_url(text: str, url: str) -> str:
     question = text.replace(url, "", 1)
     question = re.sub(r"@\w+", "", question)
     return question.strip(" \t\n.,;:!?-—")
 
 
-def _strip_self_mention(text: str, identity: BotIdentity | None) -> str:
+def _strip_self_mention(
+    text: str,
+    identity: BotIdentity | None,
+    *,
+    fallback: str = "Пользователь обратился к тебе.",
+) -> str:
     if identity is None or not identity.username:
         return text
     pattern = re.compile(rf"(?<![\w@])@{re.escape(identity.username)}\b", re.IGNORECASE)
     cleaned = pattern.sub("", text)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip(" \t\n.,;:!?-—")
-    return cleaned or "Пользователь обратился к тебе."
+    return cleaned or fallback
+
+
+def _sticker_prompt_text(message: Message, identity: BotIdentity | None) -> str:
+    caption = (message.caption or "").strip()
+    if not caption:
+        return STICKER_DEFAULT_PROMPT
+    return _strip_self_mention(caption, identity, fallback=STICKER_DEFAULT_PROMPT)
 
 
 def _format_web_context(page: WebPage) -> str:
@@ -384,6 +414,143 @@ async def _handle_music(
             await _edit_or_reply(status, message, fallback_message(exc))
 
 
+async def _handle_sticker(
+    message: Message,
+    *,
+    vision_service: VisionService,
+    context_service: ContextService,
+    llm_service: LLMService,
+    db: Database,
+    app_config: AppConfig,
+    bot_identity: BotIdentity | None = None,
+) -> None:
+    sticker = message.sticker
+    if sticker is None:
+        return
+
+    emoji = (sticker.emoji or "").strip()
+    prompt_text = _sticker_prompt_text(message, bot_identity)
+
+    if sticker.is_animated or sticker.is_video:
+        if not emoji:
+            fallback = (
+                STICKER_VIDEO_NO_EMOJI_TEXT
+                if sticker.is_video
+                else STICKER_ANIMATED_NO_EMOJI_TEXT
+            )
+            logger.info(
+                "sticker_animated_without_emoji",
+                extra={
+                    "chat_id": message.chat.id,
+                    "is_animated": sticker.is_animated,
+                    "is_video": sticker.is_video,
+                },
+            )
+            await _safe_reply(message, fallback)
+            return
+
+        kind = "видео-стикер" if sticker.is_video else "анимированный стикер"
+        await _handle_llm(
+            message,
+            text=prompt_text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            extra_context=STICKER_EMOJI_CONTEXT_TEMPLATE.format(
+                kind=kind,
+                emoji=emoji,
+            ),
+            bot_identity=bot_identity,
+        )
+        logger.info(
+            "sticker_emoji_used",
+            extra={
+                "chat_id": message.chat.id,
+                "is_animated": sticker.is_animated,
+                "is_video": sticker.is_video,
+                "emoji": emoji,
+            },
+        )
+        return
+
+    if not app_config.vision.enabled:
+        logger.info("sticker_vision_disabled", extra={"chat_id": message.chat.id})
+        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        return
+
+    if sticker.file_size and sticker.file_size > app_config.vision.max_file_size_bytes:
+        logger.warning(
+            "sticker_too_large",
+            extra={"chat_id": message.chat.id, "size_bytes": sticker.file_size},
+        )
+        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        return
+
+    try:
+        buffer = BytesIO()
+        await message.bot.download(
+            sticker.file_id,
+            destination=buffer,
+            timeout=app_config.vision.download_timeout_seconds,
+        )
+        image = buffer.getvalue()
+    except Exception:
+        logger.warning(
+            "sticker_download_failed",
+            extra={"chat_id": message.chat.id},
+            exc_info=True,
+        )
+        await _safe_reply(message, STICKER_DOWNLOAD_FAILED_TEXT)
+        return
+
+    if not image:
+        logger.warning("sticker_download_empty", extra={"chat_id": message.chat.id})
+        await _safe_reply(message, STICKER_DOWNLOAD_FAILED_TEXT)
+        return
+    if len(image) > app_config.vision.max_file_size_bytes:
+        logger.warning(
+            "sticker_downloaded_too_large",
+            extra={"chat_id": message.chat.id, "size_bytes": len(image)},
+        )
+        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        return
+
+    try:
+        async with typing_indicator(message.bot, message.chat.id):
+            description = await vision_service.describe(image, mime_type="image/webp")
+    except VisionError as exc:
+        logger.warning(
+            "sticker_vision_failed",
+            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+        )
+        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        return
+    except Exception:
+        logger.exception("sticker_vision_unexpected_error", extra={"chat_id": message.chat.id})
+        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        return
+
+    logger.info(
+        "sticker_vision_ok",
+        extra={
+            "chat_id": message.chat.id,
+            "image_bytes": len(image),
+            "description_chars": len(description),
+        },
+    )
+    await _handle_llm(
+        message,
+        text=prompt_text,
+        context_service=context_service,
+        llm_service=llm_service,
+        db=db,
+        app_config=app_config,
+        extra_context=STICKER_IMAGE_CONTEXT_TEMPLATE.format(description=description),
+        bot_identity=bot_identity,
+    )
+
+
 async def _handle_llm(
     message: Message,
     *,
@@ -575,6 +742,7 @@ async def handle_message(
     bot_identity: BotIdentity,
     context_service: ContextService,
     llm_service: LLMService,
+    vision_service: VisionService,
     media_service: MediaService,
     web_service: WebService,
     music_service: MusicService,
@@ -585,10 +753,35 @@ async def handle_message(
         return
 
     text = message_text(message)
-    if not text:
+    sticker = message.sticker
+    unsupported_media = unsupported_media_kind(message)
+    if not text and sticker is None and unsupported_media is None:
         return
 
     if not is_addressed_to_bot(message, bot_identity):
+        return
+
+    if sticker is not None:
+        await _handle_sticker(
+            message,
+            vision_service=vision_service,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            bot_identity=bot_identity,
+        )
+        return
+
+    if unsupported_media is not None:
+        logger.info(
+            "unsupported_media_received",
+            extra={"chat_id": message.chat.id, "kind": unsupported_media},
+        )
+        await _safe_reply(message, UNSUPPORTED_MEDIA_TEXT)
+        return
+
+    if not text:
         return
 
     prompt_text = _strip_self_mention(text, bot_identity)

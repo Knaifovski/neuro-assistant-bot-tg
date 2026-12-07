@@ -29,6 +29,39 @@ def message_text(message: Message) -> str:
     return (message.text or message.caption or "").strip()
 
 
+def message_has_media(message: Message) -> bool:
+    return any(
+        getattr(message, name, None) is not None
+        for name in ("sticker", "animation", "video", "video_note", "document")
+    )
+
+
+def unsupported_media_kind(message: Message) -> str | None:
+    """Возвращает тип медиа, которое бот не отправляет в Vision."""
+
+    sticker = getattr(message, "sticker", None)
+    if sticker is not None:
+        if getattr(sticker, "is_animated", False):
+            return "анимированный стикер"
+        if getattr(sticker, "is_video", False):
+            return "видео-стикер"
+        return None
+
+    if getattr(message, "animation", None) is not None:
+        return "GIF"
+    if getattr(message, "video", None) is not None:
+        return "видео"
+    if getattr(message, "video_note", None) is not None:
+        return "видео-кружок"
+
+    document = getattr(message, "document", None)
+    if document is not None:
+        mime_type = str(getattr(document, "mime_type", "") or "").lower()
+        if mime_type.startswith("video/") or mime_type == "image/gif":
+            return "видео или GIF"
+    return None
+
+
 def is_command(message: Message) -> bool:
     # Достаточно проверки префикса: Telegram-команды всегда начинаются с "/".
     return (message.text or "").lstrip().startswith("/")

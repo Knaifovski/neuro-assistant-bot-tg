@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import (
@@ -128,6 +128,41 @@ class LLMConfig(BaseModel):
         if self.detailed_char_limit < self.short_char_limit:
             raise ValueError("detailed_char_limit должен быть >= short_char_limit")
         return self
+
+
+class VisionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    model: str = "deepseek-flash"
+    timeout_seconds: float = Field(default=30.0, gt=0.0)
+    download_timeout_seconds: int = Field(default=30, gt=0, le=300)
+    prompt: str = (
+        "Опиши, что изображено на этом стикере. Кратко, 1–2 предложения. "
+        "Если есть текст — приведи его."
+    )
+    max_output_tokens: int = Field(default=120, gt=0, le=4096)
+    max_description_chars: int = Field(default=400, gt=0, le=4096)
+    detail: Literal["low", "high", "original", "auto"] = "low"
+    max_file_size_kb: int = Field(default=1024, gt=0, le=32768)
+
+    @field_validator("model")
+    @classmethod
+    def _non_empty_model(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("vision.model не может быть пустым")
+        return value.strip()
+
+    @field_validator("prompt")
+    @classmethod
+    def _non_empty_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("vision.prompt не может быть пустым")
+        return value.strip()
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_kb * 1024
 
 
 class MediaConfig(BaseModel):
@@ -339,6 +374,7 @@ class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     music: MusicConfig = Field(default_factory=MusicConfig)

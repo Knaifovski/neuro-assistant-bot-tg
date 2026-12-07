@@ -18,6 +18,8 @@ def test_load_example_config() -> None:
     assert config.llm.model
     assert config.llm.short_char_limit <= config.llm.detailed_char_limit
     assert config.media.max_file_size_bytes == config.media.max_file_size_mb * 1024 * 1024
+    assert config.vision.model
+    assert config.vision.max_file_size_bytes == config.vision.max_file_size_kb * 1024
     assert config.web.enabled
     assert config.music.enabled
     assert config.music.trigger_phrases

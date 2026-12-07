@@ -1,6 +1,14 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+from aiogram.types import Chat, Message, Sticker, User
+from pydantic import Field
+
+from src.config import RateLimitConfig
+from src.middlewares.ratelimit import RateLimitMiddleware
 from src.services.ratelimit import RateLimiter
+from src.utils.telegram import BotIdentity
 
 
 class Clock:
@@ -55,3 +63,53 @@ async def test_rate_limit_is_per_user() -> None:
 
     await limiter.reset()
     assert (await limiter.hit(1))[0]
+
+
+class FakeStickerMessage(Message):
+    replies: list[str] = Field(default_factory=list)
+
+    async def reply(self, text: str, **kwargs) -> None:
+        self.replies.append(text)
+
+
+def make_sticker_message(message_id: int) -> FakeStickerMessage:
+    return FakeStickerMessage(
+        message_id=message_id,
+        date=datetime.now(UTC),
+        chat=Chat(id=100, type="private"),
+        from_user=User(id=1, is_bot=False, first_name="User"),
+        text="",
+        sticker=Sticker(
+            file_id="sticker",
+            file_unique_id="unique",
+            type="regular",
+            width=512,
+            height=512,
+            is_animated=False,
+            is_video=False,
+        ),
+    )
+
+
+async def test_sticker_without_caption_counts_toward_rate_limit() -> None:
+    limiter = RateLimiter(limit=1, window_seconds=60)
+    middleware = RateLimitMiddleware(
+        limiter,
+        BotIdentity(id=2, username="TestBot"),
+        owner_id=999,
+        config=RateLimitConfig(requests_per_minute=1),
+    )
+    handled: list[int] = []
+
+    async def handler(event, data):
+        handled.append(event.message_id)
+
+    first = make_sticker_message(1)
+    second = make_sticker_message(2)
+
+    assert await middleware(handler, first, {}) is None
+    assert await middleware(handler, second, {}) is None
+
+    assert handled == [1]
+    assert second.replies
+    assert "Слишком много запросов" in second.replies[0]

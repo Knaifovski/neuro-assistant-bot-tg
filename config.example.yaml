@@ -52,6 +52,21 @@ llm:
     Дай развёрнутый, структурированный ответ по существу. Уложись примерно в 1000 символов
     и обязательно заверши мысль. Не упоминай, что включён подробный режим.
 
+vision:
+  enabled: true
+  # DeepSeek Flash поддерживает изображения. Старые vision-модели не используем.
+  model: deepseek-flash
+  timeout_seconds: 30
+  download_timeout_seconds: 30
+  prompt: |
+    Опиши, что изображено на этом стикере. Кратко, 1–2 предложения.
+    Если есть текст — приведи его.
+  max_output_tokens: 120
+  max_description_chars: 400
+  # low экономит токены и достаточно для статических стикеров.
+  detail: low
+  max_file_size_kb: 1024
+
 media:
   enabled: true
   max_file_size_mb: 50

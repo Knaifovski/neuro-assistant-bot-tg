@@ -9,9 +9,11 @@ from src.utils.telegram import (
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
+    message_has_media,
     message_text,
     replied_text,
     typing_indicator,
+    unsupported_media_kind,
 )
 
 IDENTITY = BotIdentity(id=42, username="MyBot")
@@ -90,6 +92,32 @@ def test_message_and_replied_text() -> None:
     assert replied_text(message) == "цитата"
 
     assert replied_text(make_message()) is None
+
+
+def test_media_detection() -> None:
+    assert not message_has_media(make_message())
+    assert unsupported_media_kind(make_message()) is None
+
+    static_sticker = SimpleNamespace(is_animated=False, is_video=False)
+    message = make_message(sticker=static_sticker)
+    assert message_has_media(message)
+    assert unsupported_media_kind(message) is None
+
+    animated_sticker = SimpleNamespace(is_animated=True, is_video=False)
+    assert unsupported_media_kind(make_message(sticker=animated_sticker)) == "анимированный стикер"
+
+    video_sticker = SimpleNamespace(is_animated=False, is_video=True)
+    assert unsupported_media_kind(make_message(sticker=video_sticker)) == "видео-стикер"
+
+    assert unsupported_media_kind(make_message(animation=object())) == "GIF"
+    assert unsupported_media_kind(make_message(video=object())) == "видео"
+    assert unsupported_media_kind(make_message(video_note=object())) == "видео-кружок"
+    assert (
+        unsupported_media_kind(
+            make_message(document=SimpleNamespace(mime_type="video/mp4"))
+        )
+        == "видео или GIF"
+    )
 
 
 class FakeActionBot:
