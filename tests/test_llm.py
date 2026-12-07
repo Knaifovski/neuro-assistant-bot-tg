@@ -61,6 +61,37 @@ async def test_detailed_answer_uses_detailed_limits() -> None:
     assert len(answer) == 1000
 
 
+async def test_complete_raw_does_not_truncate() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen["max_tokens"] = payload["max_tokens"]
+        seen["temperature"] = payload["temperature"]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "x" * 900}}]},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        answer = await service.complete_raw(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=500,
+            temperature=0.1,
+        )
+    finally:
+        await client.aclose()
+
+    assert seen["max_tokens"] == 500
+    assert seen["temperature"] == 0.1
+    assert len(answer) == 900
+
+
 async def test_http_error_maps_to_user_reason() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, text="rate limited")

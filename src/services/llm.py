@@ -58,23 +58,7 @@ class LLMService:
             logger.debug("llm_ping_failed", exc_info=True)
             return False
 
-    async def complete(self, messages: list[dict[str, str]], *, detailed: bool = False) -> str:
-        max_tokens = (
-            self._config.max_output_tokens_detailed
-            if detailed
-            else self._config.max_output_tokens_short
-        )
-        char_limit = (
-            self._config.detailed_char_limit if detailed else self._config.short_char_limit
-        )
-        payload: dict[str, Any] = {
-            "model": self._config.model,
-            "messages": messages,
-            "temperature": self._config.temperature,
-            "max_tokens": max_tokens,
-            "stream": False,
-        }
-
+    async def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             response = await asyncio.wait_for(
                 self._get_client().post("/chat/completions", json=payload),
@@ -102,11 +86,38 @@ class LLMService:
 
         try:
             data = response.json()
+        except ValueError as exc:
+            logger.warning("llm_invalid_json", extra={"body": response.text[:500]})
+            raise LLMError("некорректный ответ LLM") from exc
+
+        if not isinstance(data, dict):
+            raise LLMError("некорректный ответ LLM")
+        return data
+
+    async def complete(self, messages: list[dict[str, str]], *, detailed: bool = False) -> str:
+        max_tokens = (
+            self._config.max_output_tokens_detailed
+            if detailed
+            else self._config.max_output_tokens_short
+        )
+        char_limit = (
+            self._config.detailed_char_limit if detailed else self._config.short_char_limit
+        )
+        payload: dict[str, Any] = {
+            "model": self._config.model,
+            "messages": messages,
+            "temperature": self._config.temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+
+        data = await self._post_chat(payload)
+        try:
             choice = data["choices"][0]
             content = choice["message"]["content"]
             finish_reason = choice.get("finish_reason")
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            logger.warning("llm_invalid_response", extra={"body": response.text[:500]})
+        except (KeyError, IndexError, TypeError) as exc:
+            logger.warning("llm_invalid_response", extra={"body": str(data)[:500]})
             raise LLMError("некорректный ответ LLM") from exc
 
         if not isinstance(content, str) or not content.strip():
@@ -122,10 +133,40 @@ class LLMService:
         if len(content.strip()) > char_limit:
             logger.info(
                 "llm_answer_char_truncated",
-                extra={"detailed": detailed, "original_chars": len(content.strip()), "limit": char_limit},
+                extra={
+                    "detailed": detailed,
+                    "original_chars": len(content.strip()),
+                    "limit": char_limit,
+                },
             )
         logger.debug(
             "llm_completed",
             extra={"detailed": detailed, "chars": len(answer), "max_tokens": max_tokens},
         )
         return answer
+
+    async def complete_raw(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int = 500,
+        temperature: float = 0.1,
+    ) -> str:
+        """Ответ без обрезки — для служебных JSON-запросов (ранжирование)."""
+
+        payload: dict[str, Any] = {
+            "model": self._config.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        data = await self._post_chat(payload)
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            logger.warning("llm_invalid_response", extra={"body": str(data)[:500]})
+            raise LLMError("некорректный ответ LLM") from exc
+        if not isinstance(content, str) or not content.strip():
+            raise LLMError("LLM вернул пустой ответ")
+        return content.strip()

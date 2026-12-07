@@ -42,3 +42,7 @@ MEDIA_PROBE_TEXT = "⏳ Проверяю видео…"
 MEDIA_DOWNLOADING_TEMPLATE = "⏳ Скачиваю видео: {percent}%"
 MEDIA_UPLOADING_TEXT = "📤 Отправляю видео…"
 MEDIA_DEFAULT_TITLE = "Видео"
+
+MUSIC_SEARCHING_TEXT = "🔎 Ищу трек…"
+MUSIC_DOWNLOADING_TEMPLATE = "⬇️ Скачиваю аудио: {current}/{total}…"
+MUSIC_EMPTY_QUERY_TEMPLATE = "Уточни название трека после «{trigger}»."

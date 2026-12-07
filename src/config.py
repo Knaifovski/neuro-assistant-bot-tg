@@ -194,6 +194,101 @@ class WebConfig(BaseModel):
         return value.strip()
 
 
+class MusicConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    trigger_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "найди трек",
+            "найди тречок",
+            "найди песню",
+            "найди песенку",
+            "найди музыку",
+            "найди музон",
+            "найди музло",
+            "найди трэк",
+            "скачай трек",
+            "скачай тречок",
+            "скачай песню",
+            "скачай песенку",
+            "скачай музыку",
+            "скачай музон",
+            "скачай музло",
+            "кинь трек",
+            "кинь тречок",
+            "кинь песню",
+            "кинь песенку",
+            "кинь музыку",
+            "кинь музон",
+            "кинь музло",
+            "скинь трек",
+            "скинь тречок",
+            "скинь песню",
+            "скинь песенку",
+            "скинь музыку",
+            "скинь музон",
+            "скинь музло",
+            "закинь трек",
+            "закинь тречок",
+            "закинь песню",
+            "закинь музыку",
+            "поищи трек",
+            "поищи тречок",
+            "поищи песню",
+            "поищи музыку",
+            "поищи музон",
+        ]
+    )
+    search_count: int = Field(default=8, ge=1, le=20)
+    max_tracks: int = Field(default=3, ge=1, le=10)
+    llm_rerank: bool = True
+    min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+    min_local_score: float = Field(default=0.35, ge=0.0, le=1.0)
+    max_duration_sec: int = Field(default=900, ge=0)
+    reject_live: bool = True
+    audio_format: str = "mp3"
+    audio_quality: str = "192"
+    search_timeout_sec: float = Field(default=30.0, gt=0.0)
+    download_timeout_sec: float = Field(default=120.0, gt=0.0)
+    max_file_size_mb: int = Field(default=50, gt=0, le=2000)
+    delete_sent_after_sec: int = Field(default=600, ge=0, le=172800)
+
+    @field_validator("trigger_phrases")
+    @classmethod
+    def _validate_trigger_phrases(cls, value: list[str]) -> list[str]:
+        phrases: list[str] = []
+        for phrase in value:
+            if not isinstance(phrase, str) or not phrase.strip():
+                raise ValueError("music.trigger_phrases должен быть списком непустых строк")
+            normalized = " ".join(phrase.split())
+            if normalized.casefold() not in {item.casefold() for item in phrases}:
+                phrases.append(normalized)
+        if not phrases:
+            raise ValueError("music.trigger_phrases не может быть пустым")
+        return phrases
+
+    @field_validator("audio_format")
+    @classmethod
+    def _validate_audio_format(cls, value: str) -> str:
+        audio_format = value.strip().lower()
+        if audio_format not in {"mp3", "m4a", "opus", "ogg"}:
+            raise ValueError("music.audio_format: поддерживаются mp3, m4a, opus, ogg")
+        return audio_format
+
+    @field_validator("audio_quality")
+    @classmethod
+    def _validate_audio_quality(cls, value: str) -> str:
+        quality = value.strip()
+        if not quality:
+            raise ValueError("music.audio_quality не может быть пустым")
+        return quality
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_mb * 1024 * 1024
+
+
 class DatabaseConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -246,6 +341,7 @@ class AppConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
     web: WebConfig = Field(default_factory=WebConfig)
+    music: MusicConfig = Field(default_factory=MusicConfig)
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)

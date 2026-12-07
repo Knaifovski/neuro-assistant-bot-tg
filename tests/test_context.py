@@ -86,6 +86,24 @@ async def test_detailed_request_cache_and_ttl(database: Database) -> None:
     assert request.is_expired(request.expires_at + 1)
 
 
+async def test_scheduled_deletions(database: Database) -> None:
+    deletion_id = await database.schedule_deletion(
+        chat_id=100,
+        message_id=500,
+        delay_seconds=60,
+        now=1000.0,
+    )
+
+    assert await database.get_due_deletions(now=1059.0) == []
+    due = await database.get_due_deletions(now=1061.0)
+    assert len(due) == 1
+    assert due[0].chat_id == 100
+    assert due[0].message_id == 500
+
+    await database.remove_scheduled_deletion(deletion_id)
+    assert await database.get_due_deletions(now=2000.0) == []
+
+
 def test_build_prompt_uses_reply_and_detailed_suffix() -> None:
     config = LLMConfig(
         history_messages=5,

@@ -24,6 +24,7 @@ from src.services.database import Database
 from src.services.health import HealthService, start_health_server
 from src.services.llm import LLMService
 from src.services.media import MediaService
+from src.services.music import MusicService
 from src.services.ratelimit import RateLimiter
 from src.services.web import WebService
 from src.utils.errors import ConfigError
@@ -42,6 +43,50 @@ async def _purge_loop(database: Database) -> None:
                 logger.info("expired_details_purged", extra={"removed": removed})
         except Exception:
             logger.exception("expired_details_purge_failed")
+
+
+async def _deletion_loop(bot: Bot, database: Database) -> None:
+    while True:
+        try:
+            due = await database.get_due_deletions()
+            for item in due:
+                try:
+                    await bot.delete_message(
+                        chat_id=item.chat_id,
+                        message_id=item.message_id,
+                    )
+                    logger.info(
+                        "scheduled_message_deleted",
+                        extra={
+                            "chat_id": item.chat_id,
+                            "message_id": item.message_id,
+                        },
+                    )
+                except TelegramAPIError as exc:
+                    logger.info(
+                        "scheduled_message_delete_failed",
+                        extra={
+                            "chat_id": item.chat_id,
+                            "message_id": item.message_id,
+                            "reason": str(exc),
+                        },
+                    )
+                except Exception:
+                    logger.exception(
+                        "scheduled_message_delete_unexpected_error",
+                        extra={
+                            "chat_id": item.chat_id,
+                            "message_id": item.message_id,
+                        },
+                    )
+                finally:
+                    try:
+                        await database.remove_scheduled_deletion(item.id)
+                    except Exception:
+                        logger.exception("scheduled_deletion_cleanup_failed")
+        except Exception:
+            logger.exception("scheduled_deletion_loop_failed")
+        await asyncio.sleep(5)
 
 
 async def main() -> None:
@@ -83,6 +128,7 @@ async def main() -> None:
 
     llm = LLMService(app_config.llm, env.deepseek_api_key)
     web = WebService(app_config.web)
+    music = MusicService(app_config.music, app_config.media)
     limiter = RateLimiter(
         limit=app_config.rate_limit.requests_per_minute,
         window_seconds=app_config.rate_limit.window_seconds,
@@ -144,6 +190,7 @@ async def main() -> None:
             "llm_service": llm,
             "media_service": media,
             "web_service": web,
+            "music_service": music,
             "rate_limiter": limiter,
             "health_service": health,
         }
@@ -162,6 +209,7 @@ async def main() -> None:
 
     runner = None
     purge_task: asyncio.Task[None] | None = None
+    deletion_task: asyncio.Task[None] | None = None
     try:
         runner = await start_health_server(
             health,
@@ -169,6 +217,10 @@ async def main() -> None:
             port=app_config.health.port,
         )
         purge_task = asyncio.create_task(_purge_loop(database), name="purge-loop")
+        deletion_task = asyncio.create_task(
+            _deletion_loop(bot, database),
+            name="deletion-loop",
+        )
 
         logger.info(
             "bot_started",
@@ -184,6 +236,9 @@ async def main() -> None:
         if purge_task is not None:
             purge_task.cancel()
             await asyncio.gather(purge_task, return_exceptions=True)
+        if deletion_task is not None:
+            deletion_task.cancel()
+            await asyncio.gather(deletion_task, return_exceptions=True)
         if runner is not None:
             with contextlib.suppress(Exception):
                 await runner.cleanup()

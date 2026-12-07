@@ -10,6 +10,7 @@ from src.handlers.message import _handle_llm, _handle_media, _handle_web, handle
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.media import DownloadedMedia
+from src.services.music import MusicService
 from src.services.web import WebPage
 from src.utils.telegram import BotIdentity
 from src.utils.texts import DETAIL_CALLBACK_PREFIX
@@ -334,6 +335,7 @@ async def test_handle_message_routes_generic_url_to_web(database: Database) -> N
         llm_service=llm,  # type: ignore[arg-type]
         media_service=None,  # type: ignore[arg-type]
         web_service=web,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
         db=database,
         app_config=config,
     )

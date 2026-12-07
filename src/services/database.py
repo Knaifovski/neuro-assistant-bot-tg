@@ -35,6 +35,17 @@ CREATE TABLE IF NOT EXISTS detailed_requests (
 
 CREATE INDEX IF NOT EXISTS idx_detailed_expires_at
     ON detailed_requests (expires_at);
+
+CREATE TABLE IF NOT EXISTS scheduled_deletions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    delete_at REAL NOT NULL,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_deletions_due
+    ON scheduled_deletions (delete_at);
 """
 
 _PRUNE_MESSAGES = """
@@ -69,6 +80,14 @@ class DetailedRequest:
 
     def is_expired(self, now: float | None = None) -> bool:
         return (now if now is not None else time.time()) > self.expires_at
+
+
+@dataclass(frozen=True)
+class ScheduledDeletion:
+    id: int
+    chat_id: int
+    message_id: int
+    delete_at: float
 
 
 class Database:
@@ -244,3 +263,68 @@ class Database:
             )
             await conn.commit()
             return max(cursor.rowcount, 0)
+
+    async def schedule_deletion(
+        self,
+        *,
+        chat_id: int,
+        message_id: int,
+        delay_seconds: int,
+        now: float | None = None,
+    ) -> int:
+        if delay_seconds <= 0:
+            raise ValueError("delay_seconds must be positive")
+        current = time.time() if now is None else now
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                """
+                INSERT INTO scheduled_deletions
+                    (chat_id, message_id, delete_at, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (chat_id, message_id, current + delay_seconds, current),
+            )
+            await conn.commit()
+            return int(cursor.lastrowid or 0)
+
+    async def get_due_deletions(
+        self,
+        *,
+        now: float | None = None,
+        limit: int = 50,
+    ) -> list[ScheduledDeletion]:
+        current = time.time() if now is None else now
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                """
+                SELECT id, chat_id, message_id, delete_at
+                FROM scheduled_deletions
+                WHERE delete_at <= ?
+                ORDER BY delete_at ASC
+                LIMIT ?
+                """,
+                (current, limit),
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+
+        return [
+            ScheduledDeletion(
+                id=row["id"],
+                chat_id=row["chat_id"],
+                message_id=row["message_id"],
+                delete_at=row["delete_at"],
+            )
+            for row in rows
+        ]
+
+    async def remove_scheduled_deletion(self, deletion_id: int) -> None:
+        conn = self._require_conn()
+        async with self._lock:
+            await conn.execute(
+                "DELETE FROM scheduled_deletions WHERE id = ?",
+                (deletion_id,),
+            )
+            await conn.commit()

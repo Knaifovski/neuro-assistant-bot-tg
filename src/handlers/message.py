@@ -15,6 +15,16 @@ from src.services.context import ContextService
 from src.services.database import Database
 from src.services.llm import LLMService
 from src.services.media import DownloadedMedia, MediaService, is_supported_url
+from src.services.music import (
+    DownloadedAudio,
+    MusicDownloadError,
+    MusicError,
+    MusicNotFound,
+    MusicRequest,
+    MusicService,
+    MusicTimeout,
+    MusicTooLarge,
+)
 from src.services.web import WebPage, WebService, extract_first_url
 from src.utils.errors import AppError, MediaTooLargeError, fallback_message
 from src.utils.telegram import (
@@ -33,6 +43,9 @@ from src.utils.texts import (
     MEDIA_DOWNLOADING_TEMPLATE,
     MEDIA_PROBE_TEXT,
     MEDIA_UPLOADING_TEXT,
+    MUSIC_DOWNLOADING_TEMPLATE,
+    MUSIC_EMPTY_QUERY_TEMPLATE,
+    MUSIC_SEARCHING_TEXT,
 )
 
 logger = logging.getLogger(__name__)
@@ -195,6 +208,177 @@ async def _store_assistant_safe(
         )
     except Exception:
         logger.exception("assistant_context_store_failed", extra={"chat_id": chat_id})
+
+
+async def _schedule_deletion_safe(
+    database: Database,
+    *,
+    chat_id: int,
+    message_id: int,
+    delay_seconds: int,
+) -> None:
+    if delay_seconds <= 0:
+        return
+    try:
+        await database.schedule_deletion(
+            chat_id=chat_id,
+            message_id=message_id,
+            delay_seconds=delay_seconds,
+        )
+    except Exception:
+        logger.exception(
+            "music_delete_schedule_failed",
+            extra={"chat_id": chat_id, "message_id": message_id},
+        )
+
+
+def _music_failure(errors: list[MusicError], query: str) -> MusicError:
+    if not errors:
+        return MusicNotFound(query)
+    if all(isinstance(error, MusicTooLarge) for error in errors):
+        return errors[0]
+    if all(isinstance(error, MusicTimeout) for error in errors):
+        return errors[0]
+    return MusicDownloadError()
+
+
+async def _handle_music(
+    message: Message,
+    *,
+    request: MusicRequest,
+    music_service: MusicService,
+    llm_service: LLMService,
+    context_service: ContextService,
+    db: Database,
+    app_config: AppConfig,
+) -> None:
+    if not request.query:
+        try:
+            await message.reply(
+                MUSIC_EMPTY_QUERY_TEMPLATE.format(trigger=request.trigger)
+            )
+        except TelegramAPIError:
+            logger.warning("music_empty_query_reply_failed", exc_info=True)
+        return
+
+    status: Message | None = None
+    try:
+        status = await message.reply(MUSIC_SEARCHING_TEXT)
+        tracks = await music_service.search(request.query)
+        selected = await music_service.select(request.query, tracks, llm_service)
+        if not selected:
+            raise MusicNotFound(request.query)
+
+        total = len(selected)
+        sent_count = 0
+        errors: list[MusicError] = []
+
+        for index, track in enumerate(selected, start=1):
+            await _safe_edit(
+                status,
+                MUSIC_DOWNLOADING_TEMPLATE.format(current=index, total=total),
+            )
+            audio: DownloadedAudio | None = None
+            try:
+                audio = await music_service.download(track)
+                audio_kwargs: dict[str, Any] = {
+                    "title": (audio.title or "Трек")[:64],
+                }
+                if audio.channel:
+                    audio_kwargs["performer"] = audio.channel[:64]
+                if audio.duration:
+                    audio_kwargs["duration"] = audio.duration
+
+                try:
+                    sent = await message.reply_audio(
+                        FSInputFile(str(audio.path)),
+                        **audio_kwargs,
+                    )
+                except TelegramBadRequest as exc:
+                    if "too big" in str(exc).lower():
+                        raise MusicTooLarge(app_config.music.max_file_size_mb) from exc
+                    raise
+
+                sent_count += 1
+                await _store_assistant_safe(
+                    context_service,
+                    chat_id=message.chat.id,
+                    message_id=sent.message_id,
+                    text=f"[Аудио: {track.title[:300]}]",
+                )
+                await _schedule_deletion_safe(
+                    db,
+                    chat_id=message.chat.id,
+                    message_id=sent.message_id,
+                    delay_seconds=app_config.music.delete_sent_after_sec,
+                )
+                logger.info(
+                    "music_sent",
+                    extra={
+                        "chat_id": message.chat.id,
+                        "title": track.title,
+                        "duration": track.duration,
+                    },
+                )
+            except MusicError as exc:
+                errors.append(exc)
+                logger.warning(
+                    "music_track_failed",
+                    extra={
+                        "chat_id": message.chat.id,
+                        "title": track.title,
+                        "reason": exc.user_reason,
+                    },
+                )
+            except TelegramAPIError:
+                errors.append(MusicDownloadError())
+                logger.warning("music_audio_send_failed", exc_info=True)
+            finally:
+                if audio is not None:
+                    try:
+                        await music_service.cleanup(audio.path.parent)
+                    except Exception:
+                        logger.exception(
+                            "music_cleanup_failed",
+                            extra={"chat_id": message.chat.id, "path": str(audio.path.parent)},
+                        )
+
+        if sent_count == 0:
+            raise _music_failure(errors, request.query)
+
+        try:
+            await status.delete()
+        except TelegramAPIError:
+            logger.debug("music_status_delete_failed", exc_info=True)
+
+        logger.info(
+            "music_request_done",
+            extra={
+                "chat_id": message.chat.id,
+                "query": request.query,
+                "selected": total,
+                "sent": sent_count,
+                "failed": len(errors),
+            },
+        )
+    except MusicError as exc:
+        logger.warning(
+            "music_request_failed",
+            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+        )
+        if status is None:
+            try:
+                await message.reply(exc.user_reason)
+            except TelegramAPIError:
+                logger.warning("music_error_reply_failed", exc_info=True)
+        else:
+            await _edit_or_reply(status, message, exc.user_reason)
+    except Exception as exc:
+        logger.exception("music_request_unexpected_error", extra={"chat_id": message.chat.id})
+        if status is None:
+            await _reply_fallback(message, exc)
+        else:
+            await _edit_or_reply(status, message, fallback_message(exc))
 
 
 async def _handle_llm(
@@ -389,6 +573,7 @@ async def handle_message(
     llm_service: LLMService,
     media_service: MediaService,
     web_service: WebService,
+    music_service: MusicService,
     db: Database,
     app_config: AppConfig,
 ) -> None:
@@ -401,6 +586,21 @@ async def handle_message(
 
     if not is_addressed_to_bot(message, bot_identity):
         return
+
+    prompt_text = _strip_self_mention(text, bot_identity)
+    if app_config.music.enabled:
+        music_request = music_service.extract_request(prompt_text)
+        if music_request is not None:
+            await _handle_music(
+                message,
+                request=music_request,
+                music_service=music_service,
+                llm_service=llm_service,
+                context_service=context_service,
+                db=db,
+                app_config=app_config,
+            )
+            return
 
     url = _candidate_url(message, text)
     try:

@@ -33,6 +33,14 @@ def test_load_example_config() -> None:
     assert config.web.max_chars == 12000
     assert config.web.max_bytes == 2 * 1024 * 1024
 
+    assert config.music.enabled
+    assert "найди трек" in config.music.trigger_phrases
+    assert "кинь тречок" in config.music.trigger_phrases
+    assert "найди музон" in config.music.trigger_phrases
+    assert config.music.search_count == 8
+    assert config.music.max_tracks == 3
+    assert config.music.delete_sent_after_sec == 600
+
     assert config.rate_limit.requests_per_minute == 10
     assert config.logging.max_bytes == 10 * 1024 * 1024
     assert config.logging.backup_count == 5
