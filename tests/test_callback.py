@@ -37,9 +37,13 @@ class FakeMessage:
 class FakeBot:
     def __init__(self) -> None:
         self.sent: list[tuple[int, str]] = []
+        self.actions: list[tuple[int, str]] = []
 
     async def send_message(self, chat_id: int, text: str) -> None:
         self.sent.append((chat_id, text))
+
+    async def send_chat_action(self, chat_id: int, action: str) -> None:
+        self.actions.append((chat_id, action))
 
 
 class FakeCallback:
@@ -151,6 +155,7 @@ async def test_generation_edits_message_and_caches(database: Database) -> None:
 
     assert llm.calls == 1
     assert message.edits[0][0] == "Подробно"
+    assert (100, "typing") in callback.bot.actions
     request = await database.get_detailed_request(request_id)
     assert request is not None
     assert request.answer == "Подробно"

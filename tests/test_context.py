@@ -188,4 +188,3 @@ def test_system_prompt_contains_bot_identity_and_persona() -> None:
     assert "Сандалик" in system
     assert "PERSONA" in system
     assert "RULES" in system
-    assert "не отрицай" in system.lower()

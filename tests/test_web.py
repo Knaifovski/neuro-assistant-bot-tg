@@ -31,7 +31,7 @@ def _html_page() -> str:
     )
 
 
-async def test_extract_urls() -> None:
+def test_extract_urls() -> None:
     text = "Смотри https://example.com/page, и ещё http://test.local/a."
     assert extract_first_url(text) == "https://example.com/page"
     assert extract_urls(text) == ["https://example.com/page", "http://test.local/a"]

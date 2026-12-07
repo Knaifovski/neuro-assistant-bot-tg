@@ -29,6 +29,7 @@ from src.services.web import WebPage, WebService, extract_first_url
 from src.utils.errors import AppError, MediaTooLargeError, fallback_message
 from src.utils.telegram import (
     BotIdentity,
+    chat_action,
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
@@ -264,10 +265,11 @@ async def _handle_music(
     status: Message | None = None
     try:
         status = await message.reply(MUSIC_SEARCHING_TEXT)
-        tracks = await music_service.search(request.query)
-        selected = await music_service.select(request.query, tracks, llm_service)
-        if not selected:
-            raise MusicNotFound(request.query)
+        async with typing_indicator(message.bot, message.chat.id):
+            tracks = await music_service.search(request.query)
+            selected = await music_service.select(request.query, tracks, llm_service)
+            if not selected:
+                raise MusicNotFound(request.query)
 
         total = len(selected)
         sent_count = 0
@@ -280,24 +282,25 @@ async def _handle_music(
             )
             audio: DownloadedAudio | None = None
             try:
-                audio = await music_service.download(track)
-                audio_kwargs: dict[str, Any] = {
-                    "title": (audio.title or "Трек")[:64],
-                }
-                if audio.channel:
-                    audio_kwargs["performer"] = audio.channel[:64]
-                if audio.duration:
-                    audio_kwargs["duration"] = audio.duration
+                async with chat_action(message.bot, message.chat.id, "upload_voice"):
+                    audio = await music_service.download(track)
+                    audio_kwargs: dict[str, Any] = {
+                        "title": (audio.title or "Трек")[:64],
+                    }
+                    if audio.channel:
+                        audio_kwargs["performer"] = audio.channel[:64]
+                    if audio.duration:
+                        audio_kwargs["duration"] = audio.duration
 
-                try:
-                    sent = await message.reply_audio(
-                        FSInputFile(str(audio.path)),
-                        **audio_kwargs,
-                    )
-                except TelegramBadRequest as exc:
-                    if "too big" in str(exc).lower():
-                        raise MusicTooLarge(app_config.music.max_file_size_mb) from exc
-                    raise
+                    try:
+                        sent = await message.reply_audio(
+                            FSInputFile(str(audio.path)),
+                            **audio_kwargs,
+                        )
+                    except TelegramBadRequest as exc:
+                        if "too big" in str(exc).lower():
+                            raise MusicTooLarge(app_config.music.max_file_size_mb) from exc
+                        raise
 
                 sent_count += 1
                 await _store_assistant_safe(
@@ -393,15 +396,15 @@ async def _handle_llm(
     bot_identity: BotIdentity | None = None,
 ) -> None:
     prompt_text = _strip_self_mention(text, bot_identity)
-    history = await context_service.get_history(
-        chat_id=message.chat.id,
-        exclude_message_id=message.message_id,
-    )
     replied = replied_text(message)
     detailed = is_detailed_request(text) or is_detailed_request(prompt_text)
 
     try:
         async with typing_indicator(message.bot, message.chat.id):
+            history = await context_service.get_history(
+                chat_id=message.chat.id,
+                exclude_message_id=message.message_id,
+            )
             if detailed:
                 prompt = context_service.build_messages(
                     history=history,
@@ -439,28 +442,28 @@ async def _handle_llm(
             )
             answer = await llm_service.complete(short_prompt.messages, detailed=False)
 
-        request_id = await db.create_detailed_request(
-            chat_id=message.chat.id,
-            user_id=message.from_user.id if message.from_user else 0,
-            payload=context_service.messages_to_json(detailed_prompt.messages),
-            ttl_seconds=app_config.detailed_callback_ttl_seconds,
-        )
-        keyboard = detail_keyboard(f"{DETAIL_CALLBACK_PREFIX}{request_id}")
-        sent = await message.reply(answer, reply_markup=keyboard)
-        await _store_assistant_safe(
-            context_service,
-            chat_id=message.chat.id,
-            message_id=sent.message_id,
-            text=answer,
-        )
-        logger.info(
-            "llm_short_answer_sent",
-            extra={
-                "chat_id": message.chat.id,
-                "user_id": message.from_user.id if message.from_user else None,
-                "chars": len(answer),
-            },
-        )
+            request_id = await db.create_detailed_request(
+                chat_id=message.chat.id,
+                user_id=message.from_user.id if message.from_user else 0,
+                payload=context_service.messages_to_json(detailed_prompt.messages),
+                ttl_seconds=app_config.detailed_callback_ttl_seconds,
+            )
+            keyboard = detail_keyboard(f"{DETAIL_CALLBACK_PREFIX}{request_id}")
+            sent = await message.reply(answer, reply_markup=keyboard)
+            await _store_assistant_safe(
+                context_service,
+                chat_id=message.chat.id,
+                message_id=sent.message_id,
+                text=answer,
+            )
+            logger.info(
+                "llm_short_answer_sent",
+                extra={
+                    "chat_id": message.chat.id,
+                    "user_id": message.from_user.id if message.from_user else None,
+                    "chars": len(answer),
+                },
+            )
     except AppError as exc:
         logger.warning(
             "llm_request_failed",
@@ -485,59 +488,60 @@ async def _handle_media(
 
     try:
         status = await message.reply(MEDIA_PROBE_TEXT)
-        info = await media_service.probe(url)
-        await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=0))
+        async with chat_action(message.bot, message.chat.id, "upload_video"):
+            info = await media_service.probe(url)
+            await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=0))
 
-        progress_state = {"last_time": 0.0, "last_percent": -1}
+            progress_state = {"last_time": 0.0, "last_percent": -1}
 
-        async def on_progress(percent: float) -> None:
-            value = int(percent)
-            now = time.monotonic()
-            if value == progress_state["last_percent"]:
-                return
-            if now - progress_state["last_time"] < 3.0 and value < 100:
-                return
-            progress_state["last_percent"] = value
-            progress_state["last_time"] = now
-            await _safe_edit(
-                status,
-                MEDIA_DOWNLOADING_TEMPLATE.format(percent=value),
+            async def on_progress(percent: float) -> None:
+                value = int(percent)
+                now = time.monotonic()
+                if value == progress_state["last_percent"]:
+                    return
+                if now - progress_state["last_time"] < 3.0 and value < 100:
+                    return
+                progress_state["last_percent"] = value
+                progress_state["last_time"] = now
+                await _safe_edit(
+                    status,
+                    MEDIA_DOWNLOADING_TEMPLATE.format(percent=value),
+                )
+
+            downloaded = await media_service.download(info, progress=on_progress)
+            await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=100))
+            await _safe_edit(status, MEDIA_UPLOADING_TEXT)
+
+            caption = _caption_for_video(downloaded)
+            video_kwargs: dict[str, Any] = {
+                "caption": caption,
+                "supports_streaming": True,
+            }
+            if downloaded.duration:
+                video_kwargs["duration"] = downloaded.duration
+            if downloaded.width:
+                video_kwargs["width"] = downloaded.width
+            if downloaded.height:
+                video_kwargs["height"] = downloaded.height
+
+            try:
+                sent = await message.reply_video(
+                    FSInputFile(str(downloaded.path)),
+                    **video_kwargs,
+                )
+            except TelegramBadRequest as exc:
+                if "too big" in str(exc).lower():
+                    raise MediaTooLargeError(
+                        f"видео больше {app_config.media.max_file_size_mb} МБ"
+                    ) from exc
+                raise
+
+            await _store_assistant_safe(
+                context_service,
+                chat_id=message.chat.id,
+                message_id=sent.message_id,
+                text=f"[Видео: {caption[:300]}]",
             )
-
-        downloaded = await media_service.download(info, progress=on_progress)
-        await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=100))
-        await _safe_edit(status, MEDIA_UPLOADING_TEXT)
-
-        caption = _caption_for_video(downloaded)
-        video_kwargs: dict[str, Any] = {
-            "caption": caption,
-            "supports_streaming": True,
-        }
-        if downloaded.duration:
-            video_kwargs["duration"] = downloaded.duration
-        if downloaded.width:
-            video_kwargs["width"] = downloaded.width
-        if downloaded.height:
-            video_kwargs["height"] = downloaded.height
-
-        try:
-            sent = await message.reply_video(
-                FSInputFile(str(downloaded.path)),
-                **video_kwargs,
-            )
-        except TelegramBadRequest as exc:
-            if "too big" in str(exc).lower():
-                raise MediaTooLargeError(
-                    f"видео больше {app_config.media.max_file_size_mb} МБ"
-                ) from exc
-            raise
-
-        await _store_assistant_safe(
-            context_service,
-            chat_id=message.chat.id,
-            message_id=sent.message_id,
-            text=f"[Видео: {caption[:300]}]",
-        )
         try:
             await status.delete()
         except TelegramAPIError:

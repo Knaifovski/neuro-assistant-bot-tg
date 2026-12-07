@@ -124,6 +124,7 @@ async def test_short_answer_creates_detail_button_and_cache(
     history = await database.get_history(100, limit=10)
     assert [item.text for item in history] == ["Привет", "Короткий ответ"]
     assert llm.calls[-1][1] is False
+    assert (100, "typing") in message.bot.actions
 
 
 async def test_detailed_trigger_has_no_button(database: Database) -> None:
@@ -228,6 +229,7 @@ async def test_media_download_sends_video_and_cleans_up(
     assert message.videos[0]["duration"] == 12
     assert message.replies[0].deleted is True
     assert media.cleaned == [video_path.parent]
+    assert (100, "upload_video") in message.bot.actions
 
     history = await database.get_history(100, limit=10)
     assert history[-1].text == "[Видео: Test video]"

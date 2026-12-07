@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 from src.utils.telegram import (
     BotIdentity,
+    chat_action,
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
     message_text,
     replied_text,
+    typing_indicator,
 )
 
 IDENTITY = BotIdentity(id=42, username="MyBot")
@@ -87,3 +90,37 @@ def test_message_and_replied_text() -> None:
     assert replied_text(message) == "цитата"
 
     assert replied_text(make_message()) is None
+
+
+class FakeActionBot:
+    def __init__(self) -> None:
+        self.actions: list[tuple[int, str]] = []
+
+    async def send_chat_action(self, chat_id: int, action: str) -> None:
+        self.actions.append((chat_id, action))
+
+
+async def test_chat_action_sends_immediately_and_stops() -> None:
+    bot = FakeActionBot()
+
+    async with chat_action(bot, 77, "upload_video"):
+        assert bot.actions == [(77, "upload_video")]
+
+    assert bot.actions == [(77, "upload_video")]
+
+    async with typing_indicator(bot, 5):
+        assert bot.actions[-1] == (5, "typing")
+
+
+async def test_chat_action_refreshes_while_running() -> None:
+    bot = FakeActionBot()
+
+    async with chat_action(bot, 77, "typing", interval=0.01):
+        await asyncio.sleep(0.05)
+
+    assert len(bot.actions) >= 2
+    assert all(action == (77, "typing") for action in bot.actions)
+
+    sent = len(bot.actions)
+    await asyncio.sleep(0.03)
+    assert len(bot.actions) == sent

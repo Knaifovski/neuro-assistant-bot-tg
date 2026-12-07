@@ -86,26 +86,49 @@ def should_ignore_sender(message: Message) -> bool:
 
 
 @asynccontextmanager
-async def typing_indicator(bot: Bot, chat_id: int) -> AsyncIterator[None]:
-    """Держит статус «печатает», пока выполняется запрос."""
+async def chat_action(
+    bot: Bot | None,
+    chat_id: int,
+    action: str = "typing",
+    *,
+    interval: float = 4.0,
+) -> AsyncIterator[None]:
+    """Держит заданный статус («печатает», «загружает видео» и т.п.), пока идёт запрос."""
+
+    if bot is None:  # pragma: no cover - защита от сообщений без привязанного бота
+        yield
+        return
 
     stop = asyncio.Event()
+
+    async def send() -> None:
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action=action)
+        except Exception:
+            logger.debug("send_chat_action failed", exc_info=True)
 
     async def loop() -> None:
         while not stop.is_set():
             try:
-                await bot.send_chat_action(chat_id=chat_id, action="typing")
-            except Exception:
-                logger.debug("send_chat_action failed", exc_info=True)
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=4.0)
+                await asyncio.wait_for(stop.wait(), timeout=interval)
             except TimeoutError:
-                continue
+                await send()
 
-    task = asyncio.create_task(loop(), name="typing-indicator")
+    # Первое действие отправляем сразу, не дожидаясь фоновой задачи: так анимация
+    # появляется даже при очень быстром ответе.
+    await send()
+    task = asyncio.create_task(loop(), name=f"chat-action-{action}")
     try:
         yield
     finally:
         stop.set()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@asynccontextmanager
+async def typing_indicator(bot: Bot, chat_id: int) -> AsyncIterator[None]:
+    """Держит статус «печатает», пока выполняется запрос."""
+
+    async with chat_action(bot, chat_id, "typing"):
+        yield

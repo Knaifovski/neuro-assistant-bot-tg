@@ -19,6 +19,7 @@ from src.services.database import Database
 from src.services.llm import LLMService
 from src.services.ratelimit import RateLimiter
 from src.utils.errors import AppError, fallback_message
+from src.utils.telegram import typing_indicator
 from src.utils.texts import (
     DETAIL_BUTTON_TEXT,
     DETAIL_CALLBACK_PREFIX,
@@ -173,8 +174,14 @@ async def _process_detail_callback(
             messages: list[dict[str, Any]] = context_service.messages_from_json(
                 request.payload
             )
-            answer = await llm_service.complete(messages, detailed=True)
-            await db.set_detailed_answer(request_id, answer)
+            chat_id = (
+                callback.message.chat.id
+                if callback.message is not None
+                else callback.from_user.id
+            )
+            async with typing_indicator(callback.bot, chat_id):
+                answer = await llm_service.complete(messages, detailed=True)
+                await db.set_detailed_answer(request_id, answer)
             await _edit_message(callback, answer)
         except AppError as exc:
             logger.warning(

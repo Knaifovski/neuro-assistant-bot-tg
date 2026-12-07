@@ -35,8 +35,11 @@ async def database(tmp_path: Path):
 
 
 class FakeBot:
+    def __init__(self) -> None:
+        self.actions: list[tuple[int, str]] = []
+
     async def send_chat_action(self, chat_id: int, action: str) -> None:
-        return None
+        self.actions.append((chat_id, action))
 
 
 class FakeSent:
@@ -304,6 +307,8 @@ async def test_music_handler_sends_audio_and_schedules_deletion(
     assert message.audios[1]["title"] == "Второй"
     assert all(sent.deleted for sent in message.replies)
     assert len(music.cleaned) == 2
+    assert (100, "typing") in message.bot.actions
+    assert (100, "upload_voice") in message.bot.actions
 
     due = await database.get_due_deletions(now=time.time() + 700)
     assert len(due) == 2
