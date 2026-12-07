@@ -3,8 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from src.config import LLMConfig
+from src.config import ContextConfig, LLMConfig
 from src.services.database import Database, StoredMessage
+from src.services.summaries import BotSummaryService
 from src.utils.telegram import BotIdentity
 
 
@@ -17,10 +18,28 @@ class BuiltPrompt:
 class ContextService:
     """История сообщений и сборка промпта для DeepSeek."""
 
-    def __init__(self, database: Database, config: LLMConfig, context_keep: int) -> None:
+    def __init__(
+        self,
+        database: Database,
+        config: LLMConfig,
+        context_config: ContextConfig | int | None = None,
+        summary_service: BotSummaryService | None = None,
+        *,
+        context_keep: int | None = None,
+    ) -> None:
         self._db = database
         self._config = config
-        self._context_keep = context_keep
+        if context_keep is not None or isinstance(context_config, int):
+            # Совместимость со старым API: третий аргумент был размером буфера.
+            keep = context_keep if context_keep is not None else int(context_config)
+            size = max(1, keep)
+            context_config = ContextConfig(
+                buffer_size=size,
+                pinned_last_n=min(10, size),
+                context_window_messages=max(1, config.history_messages),
+            )
+        self._context = context_config or ContextConfig()
+        self._summaries = summary_service
 
     async def store_user(
         self,
@@ -29,30 +48,47 @@ class ContextService:
         message_id: int | None,
         user_id: int | None,
         text: str,
-    ) -> None:
+        author_name: str | None = None,
+    ) -> int | None:
         text = text.strip()
         if not text:
-            return
-        await self._db.add_message(
+            return None
+        return await self._db.add_message(
             chat_id,
             message_id=message_id,
             user_id=user_id,
             role="user",
             text=text[: self._config.max_input_chars],
-            keep=self._context_keep,
+            is_bot=False,
+            author_name=author_name,
+            buffer_size=self._context.buffer_size,
+            pinned_last_n=self._context.pinned_last_n,
+            ttl_hours=self._context.ttl_hours,
+            pinned_ttl_hours=self._context.pinned_ttl_hours,
         )
 
-    async def store_assistant(self, *, chat_id: int, message_id: int | None, text: str) -> None:
+    async def store_assistant(
+        self,
+        *,
+        chat_id: int,
+        message_id: int | None,
+        text: str,
+    ) -> int | None:
         text = text.strip()
         if not text:
-            return
-        await self._db.add_message(
+            return None
+        return await self._db.add_message(
             chat_id,
             message_id=message_id,
             user_id=None,
             role="assistant",
             text=text[: self._config.max_input_chars],
-            keep=self._context_keep,
+            is_bot=True,
+            author_name=self._config.assistant_name,
+            buffer_size=self._context.buffer_size,
+            pinned_last_n=self._context.pinned_last_n,
+            ttl_hours=self._context.ttl_hours,
+            pinned_ttl_hours=self._context.pinned_ttl_hours,
         )
 
     async def get_history(
@@ -61,11 +97,30 @@ class ContextService:
         chat_id: int,
         exclude_message_id: int | None = None,
     ) -> list[StoredMessage]:
-        return await self._db.get_history(
+        history = await self._db.get_recent_messages(
             chat_id,
-            limit=self._config.history_messages,
+            limit=self._context.context_window_messages,
             exclude_message_id=exclude_message_id,
         )
+
+        if not self._context.include_bot_messages_in_context:
+            history = [item for item in history if not item.is_bot]
+        elif (
+            self._context.use_bot_summary_in_context
+            and self._summaries is not None
+            and self._context.generate_bot_summary
+        ):
+            history = await self._summaries.ensure_summaries(history)
+
+        return history
+
+    def _message_text(self, item: StoredMessage) -> str | None:
+        if item.is_bot:
+            if not self._context.include_bot_messages_in_context:
+                return None
+            if self._context.use_bot_summary_in_context and (item.summary or "").strip():
+                return item.summary
+        return item.text
 
     def _build_system_prompt(self, bot_identity: BotIdentity | None) -> str:
         parts: list[str] = []
@@ -118,8 +173,8 @@ class ContextService:
             {"role": "system", "content": self._build_system_prompt(bot_identity)}
         ]
 
-        for item in history[-self._config.history_messages :]:
-            text = item.text.strip()
+        for item in history[-self._context.context_window_messages :]:
+            text = (self._message_text(item) or "").strip()
             if not text:
                 continue
             messages.append(

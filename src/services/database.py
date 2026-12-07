@@ -9,19 +9,21 @@ from pathlib import Path
 
 import aiosqlite
 
-_SCHEMA = """
+_BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL,
     message_id INTEGER,
     user_id INTEGER,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    author_name TEXT,
     text TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    summary TEXT,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    created_ts REAL NOT NULL DEFAULT 0
 );
-
-CREATE INDEX IF NOT EXISTS idx_messages_chat_id
-    ON messages (chat_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS detailed_requests (
     id TEXT PRIMARY KEY,
@@ -33,9 +35,6 @@ CREATE TABLE IF NOT EXISTS detailed_requests (
     expires_at REAL NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_detailed_expires_at
-    ON detailed_requests (expires_at);
-
 CREATE TABLE IF NOT EXISTS scheduled_deletions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL,
@@ -43,18 +42,48 @@ CREATE TABLE IF NOT EXISTS scheduled_deletions (
     delete_at REAL NOT NULL,
     created_at REAL NOT NULL
 );
+"""
+
+_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_messages_chat_id
+    ON messages (chat_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_messages_chat_created
+    ON messages (chat_id, created_ts);
+
+CREATE INDEX IF NOT EXISTS idx_messages_cleanup
+    ON messages (is_pinned, created_ts);
+
+CREATE INDEX IF NOT EXISTS idx_detailed_expires_at
+    ON detailed_requests (expires_at);
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_deletions_due
     ON scheduled_deletions (delete_at);
 """
 
+_MESSAGE_COLUMNS = (
+    "id",
+    "chat_id",
+    "message_id",
+    "user_id",
+    "role",
+    "is_bot",
+    "author_name",
+    "text",
+    "summary",
+    "is_pinned",
+    "created_at",
+    "created_ts",
+)
+
 _PRUNE_MESSAGES = """
 DELETE FROM messages
 WHERE chat_id = ?
+  AND is_pinned = 0
   AND id NOT IN (
       SELECT id FROM messages
       WHERE chat_id = ?
-      ORDER BY id DESC
+      ORDER BY created_ts DESC, id DESC
       LIMIT ?
   )
 """
@@ -66,6 +95,14 @@ class StoredMessage:
     text: str
     user_id: int | None = None
     message_id: int | None = None
+    id: int = 0
+    chat_id: int | None = None
+    is_bot: bool = False
+    author_name: str | None = None
+    summary: str | None = None
+    is_pinned: bool = False
+    created_at: str = ""
+    created_ts: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -109,9 +146,40 @@ class Database:
         await conn.execute("PRAGMA journal_mode=WAL")
         await conn.execute("PRAGMA synchronous=NORMAL")
         await conn.execute("PRAGMA busy_timeout=5000")
-        await conn.executescript(_SCHEMA)
+        await conn.executescript(_BASE_SCHEMA)
+        await self._migrate_messages(conn)
+        await conn.executescript(_INDEXES)
         await conn.commit()
         self._conn = conn
+
+    @staticmethod
+    async def _migrate_messages(conn: aiosqlite.Connection) -> None:
+        cursor = await conn.execute("PRAGMA table_info(messages)")
+        rows = await cursor.fetchall()
+        await cursor.close()
+        columns = {row["name"] for row in rows}
+
+        additions = {
+            "is_bot": "is_bot INTEGER NOT NULL DEFAULT 0",
+            "author_name": "author_name TEXT",
+            "summary": "summary TEXT",
+            "is_pinned": "is_pinned INTEGER NOT NULL DEFAULT 0",
+            "created_ts": "created_ts REAL NOT NULL DEFAULT 0",
+        }
+        for name, definition in additions.items():
+            if name not in columns:
+                await conn.execute(f"ALTER TABLE messages ADD COLUMN {definition}")
+
+        await conn.execute(
+            """
+            UPDATE messages
+            SET created_ts = COALESCE(strftime('%s', created_at), 0)
+            WHERE created_ts IS NULL OR created_ts = 0
+            """
+        )
+        await conn.execute(
+            "UPDATE messages SET is_bot = 1 WHERE role = 'assistant' AND is_bot = 0"
+        )
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -123,6 +191,90 @@ class Database:
             raise RuntimeError("Database is not connected")
         return self._conn
 
+    @staticmethod
+    def _row_to_message(row: aiosqlite.Row) -> StoredMessage:
+        return StoredMessage(
+            id=row["id"],
+            chat_id=row["chat_id"],
+            message_id=row["message_id"],
+            user_id=row["user_id"],
+            role=row["role"],
+            is_bot=bool(row["is_bot"]),
+            author_name=row["author_name"],
+            text=row["text"],
+            summary=row["summary"],
+            is_pinned=bool(row["is_pinned"]),
+            created_at=row["created_at"],
+            created_ts=float(row["created_ts"] or 0.0),
+        )
+
+    @staticmethod
+    async def _repin_chat_locked(
+        conn: aiosqlite.Connection,
+        chat_id: int,
+        pinned_last_n: int,
+    ) -> None:
+        await conn.execute(
+            "UPDATE messages SET is_pinned = 0 WHERE chat_id = ?",
+            (chat_id,),
+        )
+        if pinned_last_n <= 0:
+            return
+        await conn.execute(
+            """
+            UPDATE messages
+            SET is_pinned = 1
+            WHERE id IN (
+                SELECT id FROM messages
+                WHERE chat_id = ?
+                ORDER BY created_ts DESC, id DESC
+                LIMIT ?
+            )
+            """,
+            (chat_id, pinned_last_n),
+        )
+
+    @staticmethod
+    async def _cleanup_chat_locked(
+        conn: aiosqlite.Connection,
+        *,
+        chat_id: int,
+        ttl_hours: int,
+        pinned_ttl_hours: int,
+        now: float,
+    ) -> int:
+        removed = 0
+        cursor = await conn.execute(
+            """
+            DELETE FROM messages
+            WHERE chat_id = ?
+              AND is_pinned = 0
+              AND created_ts < ?
+            """,
+            (chat_id, now - ttl_hours * 3600),
+        )
+        removed += max(cursor.rowcount, 0)
+        if pinned_ttl_hours > 0:
+            cursor = await conn.execute(
+                """
+                DELETE FROM messages
+                WHERE chat_id = ?
+                  AND is_pinned = 1
+                  AND created_ts < ?
+                """,
+                (chat_id, now - pinned_ttl_hours * 3600),
+            )
+            removed += max(cursor.rowcount, 0)
+        return removed
+
+    @staticmethod
+    async def _prune_chat_locked(
+        conn: aiosqlite.Connection,
+        chat_id: int,
+        buffer_size: int,
+    ) -> None:
+        await conn.execute(_PRUNE_MESSAGES, (chat_id, chat_id, buffer_size))
+
     async def add_message(
         self,
         chat_id: int,
@@ -131,24 +283,62 @@ class Database:
         user_id: int | None,
         role: str,
         text: str,
-        keep: int,
-    ) -> None:
+        is_bot: bool | None = None,
+        author_name: str | None = None,
+        summary: str | None = None,
+        buffer_size: int = 300,
+        pinned_last_n: int = 10,
+        ttl_hours: int = 24,
+        pinned_ttl_hours: int = 0,
+        now: float | None = None,
+        keep: int | None = None,
+    ) -> int:
         if role not in {"user", "assistant"}:
             raise ValueError(f"Unsupported role: {role}")
-        now = datetime.now(UTC).isoformat(timespec="seconds")
+        if is_bot is None:
+            is_bot = role == "assistant"
+        if keep is not None:
+            # Совместимость со старым API: keep задавал размер буфера.
+            buffer_size = keep
+        pinned_last_n = min(max(0, pinned_last_n), max(1, buffer_size))
+        current_ts = time.time() if now is None else now
+        created_at = datetime.fromtimestamp(current_ts, UTC).isoformat(timespec="seconds")
         conn = self._require_conn()
         async with self._lock:
-            await conn.execute(
+            cursor = await conn.execute(
                 """
-                INSERT INTO messages (chat_id, message_id, user_id, role, text, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO messages
+                    (chat_id, message_id, user_id, role, is_bot, author_name,
+                     text, summary, is_pinned, created_at, created_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
-                (chat_id, message_id, user_id, role, text, now),
+                (
+                    chat_id,
+                    message_id,
+                    user_id,
+                    role,
+                    int(is_bot),
+                    author_name,
+                    text,
+                    summary,
+                    created_at,
+                    current_ts,
+                ),
             )
-            await conn.execute(_PRUNE_MESSAGES, (chat_id, chat_id, keep))
+            stored_id = int(cursor.lastrowid or 0)
+            await self._repin_chat_locked(conn, chat_id, pinned_last_n)
+            await self._cleanup_chat_locked(
+                conn,
+                chat_id=chat_id,
+                ttl_hours=ttl_hours,
+                pinned_ttl_hours=pinned_ttl_hours,
+                now=current_ts,
+            )
+            await self._prune_chat_locked(conn, chat_id, buffer_size)
             await conn.commit()
+        return stored_id
 
-    async def get_history(
+    async def get_recent_messages(
         self,
         chat_id: int,
         *,
@@ -157,12 +347,12 @@ class Database:
     ) -> list[StoredMessage]:
         if limit <= 0:
             return []
-        sql = "SELECT role, text, user_id, message_id FROM messages WHERE chat_id = ?"
+        sql = f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages WHERE chat_id = ?"
         params: list[object] = [chat_id]
         if exclude_message_id is not None:
             sql += " AND (message_id IS NULL OR message_id != ?)"
             params.append(exclude_message_id)
-        sql += " ORDER BY id DESC LIMIT ?"
+        sql += " ORDER BY created_ts DESC, id DESC LIMIT ?"
         params.append(limit)
 
         conn = self._require_conn()
@@ -171,15 +361,146 @@ class Database:
             rows = await cursor.fetchall()
             await cursor.close()
 
-        return [
-            StoredMessage(
-                role=row["role"],
-                text=row["text"],
-                user_id=row["user_id"],
-                message_id=row["message_id"],
+        return [self._row_to_message(row) for row in reversed(rows)]
+
+    async def get_history(
+        self,
+        chat_id: int,
+        *,
+        limit: int,
+        exclude_message_id: int | None = None,
+    ) -> list[StoredMessage]:
+        """Совместимый alias для старого кода и тестов."""
+
+        return await self.get_recent_messages(
+            chat_id,
+            limit=limit,
+            exclude_message_id=exclude_message_id,
+        )
+
+    async def get_messages_since(
+        self,
+        chat_id: int,
+        *,
+        since_ts: float,
+        until_ts: float | None = None,
+        limit: int = 300,
+        exclude_message_id: int | None = None,
+    ) -> list[StoredMessage]:
+        if limit <= 0:
+            return []
+        sql = (
+            f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages "
+            "WHERE chat_id = ? AND created_ts >= ?"
+        )
+        params: list[object] = [chat_id, since_ts]
+        if until_ts is not None:
+            sql += " AND created_ts < ?"
+            params.append(until_ts)
+        if exclude_message_id is not None:
+            sql += " AND (message_id IS NULL OR message_id != ?)"
+            params.append(exclude_message_id)
+        sql += " ORDER BY created_ts ASC, id ASC LIMIT ?"
+        params.append(limit)
+
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(sql, params)
+            rows = await cursor.fetchall()
+            await cursor.close()
+
+        return [self._row_to_message(row) for row in rows]
+
+    async def count_messages(
+        self,
+        chat_id: int,
+        *,
+        since_ts: float | None = None,
+        until_ts: float | None = None,
+        exclude_message_id: int | None = None,
+    ) -> int:
+        sql = "SELECT COUNT(*) AS total FROM messages WHERE chat_id = ?"
+        params: list[object] = [chat_id]
+        if since_ts is not None:
+            sql += " AND created_ts >= ?"
+            params.append(since_ts)
+        if until_ts is not None:
+            sql += " AND created_ts < ?"
+            params.append(until_ts)
+        if exclude_message_id is not None:
+            sql += " AND (message_id IS NULL OR message_id != ?)"
+            params.append(exclude_message_id)
+
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(sql, params)
+            row = await cursor.fetchone()
+            await cursor.close()
+        return int(row["total"]) if row is not None else 0
+
+    async def set_message_summary(self, message_db_id: int, summary: str) -> None:
+        conn = self._require_conn()
+        async with self._lock:
+            await conn.execute(
+                "UPDATE messages SET summary = ? WHERE id = ?",
+                (summary, message_db_id),
             )
-            for row in reversed(rows)
-        ]
+            await conn.commit()
+
+    async def cleanup_expired_messages(
+        self,
+        *,
+        ttl_hours: int,
+        pinned_ttl_hours: int = 0,
+        now: float | None = None,
+    ) -> int:
+        current_ts = time.time() if now is None else now
+        conn = self._require_conn()
+        async with self._lock:
+            if pinned_ttl_hours > 0:
+                cursor = await conn.execute(
+                    """
+                    DELETE FROM messages
+                    WHERE (is_pinned = 0 AND created_ts < ?)
+                       OR (is_pinned = 1 AND created_ts < ?)
+                    """,
+                    (
+                        current_ts - ttl_hours * 3600,
+                        current_ts - pinned_ttl_hours * 3600,
+                    ),
+                )
+            else:
+                cursor = await conn.execute(
+                    """
+                    DELETE FROM messages
+                    WHERE is_pinned = 0 AND created_ts < ?
+                    """,
+                    (current_ts - ttl_hours * 3600,),
+                )
+            await conn.commit()
+            return max(cursor.rowcount, 0)
+
+    async def repin_all_chats(self, pinned_last_n: int) -> int:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute("SELECT DISTINCT chat_id FROM messages")
+            rows = await cursor.fetchall()
+            await cursor.close()
+            for row in rows:
+                await self._repin_chat_locked(conn, int(row["chat_id"]), pinned_last_n)
+            await conn.commit()
+        return len(rows)
+
+    async def prune_all_chats(self, buffer_size: int) -> int:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute("SELECT DISTINCT chat_id FROM messages")
+            rows = await cursor.fetchall()
+            await cursor.close()
+            for row in rows:
+                await self._prune_chat_locked(conn, int(row["chat_id"]), buffer_size)
+            await conn.commit()
+        return len(rows)
 
     async def create_detailed_request(
         self,

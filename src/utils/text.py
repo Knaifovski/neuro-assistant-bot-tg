@@ -6,6 +6,17 @@ import re
 _SENTENCE_END_RE = re.compile(r"[.!?…](?:[\"'»”’)]*)")
 
 
+def plural_ru(count: int, one: str, few: str, many: str) -> str:
+    """Возвращает правильную форму русского существительного для count."""
+
+    value = abs(int(count))
+    if value % 10 == 1 and value % 100 != 11:
+        return one
+    if value % 10 in {2, 3, 4} and value % 100 not in {12, 13, 14}:
+        return few
+    return many
+
+
 def _with_ellipsis(body: str, limit: int) -> str:
     body = (body or "").rstrip()
     if len(body) >= limit:

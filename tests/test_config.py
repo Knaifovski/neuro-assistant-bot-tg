@@ -23,6 +23,12 @@ def test_load_example_config() -> None:
     assert config.web.enabled
     assert config.music.enabled
     assert config.music.trigger_phrases
+    assert config.context.buffer_size > 0
+    assert config.context.pinned_last_n <= config.context.buffer_size
+    assert config.digest.enabled
+    assert config.digest.trigger_phrases
+    assert config.digest.period_patterns
+    assert config.digest.min_messages_for_summary <= config.context.buffer_size
     assert config.rate_limit.requests_per_minute > 0
     assert config.detailed_callback_ttl_seconds > 0
 
@@ -45,4 +51,30 @@ def test_unknown_section_is_rejected(tmp_path: Path) -> None:
     path.write_text("unknown: true\n", encoding="utf-8")
 
     with pytest.raises(ConfigError, match="unknown"):
+        load_config(path)
+
+
+def test_pinned_last_n_cannot_exceed_buffer_size(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "context:\n  buffer_size: 5\n  pinned_last_n: 6\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="pinned_last_n"):
+        load_config(path)
+
+
+def test_invalid_period_pattern_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "digest:\n"
+        "  period_patterns:\n"
+        "    - pattern: '['\n"
+        "      kind: hours\n"
+        "      hours: 1\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="period_patterns"):
         load_config(path)

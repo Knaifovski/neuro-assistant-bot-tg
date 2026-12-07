@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -324,6 +325,158 @@ class MusicConfig(BaseModel):
         return self.max_file_size_mb * 1024 * 1024
 
 
+class ContextConfig(BaseModel):
+    """Хранение сообщений чата и окно контекста для LLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    buffer_size: int = Field(default=300, ge=1, le=10000)
+    ttl_hours: int = Field(default=24, ge=1, le=8760)
+    pinned_last_n: int = Field(default=10, ge=0, le=10000)
+    pinned_ttl_hours: int = Field(default=0, ge=0, le=8760)
+    cleanup_interval_minutes: int = Field(default=60, ge=1, le=1440)
+    context_window_messages: int = Field(default=10, ge=1, le=1000)
+    include_bot_messages_in_context: bool = False
+    generate_bot_summary: bool = False
+    use_bot_summary_in_context: bool = True
+
+    @model_validator(mode="after")
+    def _check_pinned(self) -> ContextConfig:
+        if self.pinned_last_n > self.buffer_size:
+            raise ValueError("context.pinned_last_n не может быть больше context.buffer_size")
+        return self
+
+
+class PeriodPattern(BaseModel):
+    """Один настраиваемый шаблон периода для дайджеста."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: str
+    kind: Literal["today", "yesterday", "hours"] = "hours"
+    hours: int | None = Field(default=None, gt=0)
+    hours_group: str | None = None
+
+    @field_validator("pattern")
+    @classmethod
+    def _non_empty_pattern(cls, value: str) -> str:
+        pattern = value.strip()
+        if not pattern:
+            raise ValueError("digest.period_patterns.pattern не может быть пустым")
+        return pattern
+
+    @model_validator(mode="after")
+    def _check_pattern(self) -> PeriodPattern:
+        try:
+            compiled = re.compile(self.pattern, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(
+                f"digest.period_patterns: некорректный regex {self.pattern!r}: {exc}"
+            ) from exc
+
+        if self.kind == "hours":
+            if self.hours is None and not self.hours_group:
+                raise ValueError(
+                    "digest.period_patterns: для kind=hours нужен hours или hours_group"
+                )
+            if self.hours is not None and self.hours_group:
+                raise ValueError(
+                    "digest.period_patterns: задай только одно из hours/hours_group"
+                )
+            if self.hours_group and self.hours_group not in compiled.groupindex:
+                raise ValueError(
+                    "digest.period_patterns: группа "
+                    f"{self.hours_group!r} отсутствует в regex {self.pattern!r}"
+                )
+        return self
+
+
+def _default_period_patterns() -> list[PeriodPattern]:
+    return [
+        PeriodPattern(pattern=r"за\s+сегодня", kind="today"),
+        PeriodPattern(pattern=r"за\s+вчера", kind="yesterday"),
+        PeriodPattern(
+            pattern=r"за\s+(?:последний\s+)?час",
+            kind="hours",
+            hours=1,
+        ),
+        PeriodPattern(
+            pattern=r"за\s+(?:последние\s+)?(?P<hours>\d+)\s+час(?:а|ов)?",
+            kind="hours",
+            hours_group="hours",
+        ),
+        PeriodPattern(
+            pattern=r"за\s+(?:последнюю\s+)?неделю",
+            kind="hours",
+            hours=168,
+        ),
+    ]
+
+
+def _default_digest_triggers() -> list[str]:
+    return [
+        "что я пропустил",
+        "что пропустил",
+        "дайджест",
+        "дайджеста",
+        "сводка чата",
+        "сводка",
+        "сводку",
+        "саммари",
+    ]
+
+
+class DigestConfig(BaseModel):
+    """Настройки дайджеста и саммари."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    trigger_phrases: list[str] = Field(default_factory=_default_digest_triggers)
+    message_count: int = Field(default=50, ge=1, le=10000)
+    max_output_tokens: int = Field(default=800, gt=0, le=4096)
+    max_input_chars: int = Field(default=30000, gt=0)
+    max_output_chars: int = Field(default=4000, gt=0, le=4096)
+    prompt: str = (
+        "Ты делаешь краткую сводку обсуждения в Telegram-чате. "
+        "Пиши по-русски, без Markdown. Выдели главные темы, решения, вопросы "
+        "и упомянутые факты. Не пересказывай каждое сообщение подряд. "
+        "Не выдумывай того, чего нет в сообщениях. Если обсуждение бессвязное — "
+        "скажи об этом."
+    )
+    include_bot_messages_in_digest: bool = True
+    use_bot_summary_in_digest: bool = True
+    burst_gap_minutes: int = Field(default=30, ge=1, le=10080)
+    burst_fallback_to_all: bool = True
+    summary_by_count_enabled: bool = True
+    min_messages_for_summary: int = Field(default=5, ge=1, le=10000)
+    period_patterns: list[PeriodPattern] = Field(default_factory=_default_period_patterns)
+
+    @field_validator("trigger_phrases")
+    @classmethod
+    def _validate_trigger_phrases(cls, value: list[str]) -> list[str]:
+        phrases: list[str] = []
+        seen: set[str] = set()
+        for phrase in value:
+            if not isinstance(phrase, str) or not phrase.strip():
+                raise ValueError("digest.trigger_phrases должен быть списком непустых строк")
+            normalized = " ".join(phrase.split())
+            key = normalized.casefold().replace("ё", "е")
+            if key not in seen:
+                seen.add(key)
+                phrases.append(normalized)
+        if not phrases:
+            raise ValueError("digest.trigger_phrases не может быть пустым")
+        return phrases
+
+    @field_validator("prompt")
+    @classmethod
+    def _non_empty_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("digest.prompt не может быть пустым")
+        return value.strip()
+
+
 class DatabaseConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -379,11 +532,21 @@ class AppConfig(BaseModel):
     web: WebConfig = Field(default_factory=WebConfig)
     music: MusicConfig = Field(default_factory=MusicConfig)
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
+    context: ContextConfig = Field(default_factory=ContextConfig)
+    digest: DigestConfig = Field(default_factory=DigestConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     health: HealthConfig = Field(default_factory=HealthConfig)
     access: AccessConfig = Field(default_factory=AccessConfig)
     detailed_callback_ttl_seconds: int = Field(default=600, gt=0, le=86400)
+
+    @model_validator(mode="after")
+    def _check_context_and_digest(self) -> AppConfig:
+        if self.digest.min_messages_for_summary > self.context.buffer_size:
+            raise ValueError(
+                "digest.min_messages_for_summary не может быть больше context.buffer_size"
+            )
+        return self
 
 
 def load_config(path: str | Path) -> AppConfig:

@@ -14,6 +14,7 @@ from src.config import AppConfig
 from src.handlers.callback import detail_keyboard
 from src.services.context import ContextService
 from src.services.database import Database
+from src.services.digest import DigestError, DigestRequest, DigestService
 from src.services.llm import LLMService
 from src.services.media import DownloadedMedia, MediaService, is_supported_url
 from src.services.music import (
@@ -119,11 +120,12 @@ async def _reply_fallback(user_message: Message, exc: BaseException) -> None:
         logger.warning("fallback_reply_failed", exc_info=True)
 
 
-async def _safe_reply(user_message: Message, text: str) -> None:
+async def _safe_reply(user_message: Message, text: str) -> Message | None:
     try:
-        await user_message.reply(text)
+        return await user_message.reply(text)
     except TelegramAPIError:
-        logger.warning("sticker_reply_failed", exc_info=True)
+        logger.warning("reply_failed", exc_info=True)
+        return None
 
 
 def _question_without_url(text: str, url: str) -> str:
@@ -642,6 +644,48 @@ async def _handle_llm(
         await _reply_fallback(message, exc)
 
 
+async def _handle_digest(
+    message: Message,
+    *,
+    request: DigestRequest,
+    digest_service: DigestService,
+    context_service: ContextService,
+) -> None:
+    try:
+        async with typing_indicator(message.bot, message.chat.id):
+            answer = await digest_service.build(
+                chat_id=message.chat.id,
+                request=request,
+                exclude_message_id=message.message_id,
+            )
+        sent = await _safe_reply(message, answer)
+        await _store_assistant_safe(
+            context_service,
+            chat_id=message.chat.id,
+            message_id=sent.message_id if sent is not None else None,
+            text=answer,
+        )
+        logger.info(
+            "digest_sent",
+            extra={
+                "chat_id": message.chat.id,
+                "trigger": request.trigger,
+                "count": request.count,
+                "period": request.period.label if request.period else None,
+                "chars": len(answer),
+            },
+        )
+    except DigestError as exc:
+        logger.warning(
+            "digest_failed",
+            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+        )
+        await _safe_reply(message, exc.user_reason)
+    except Exception as exc:
+        logger.exception("digest_unexpected_error", extra={"chat_id": message.chat.id})
+        await _reply_fallback(message, exc)
+
+
 async def _handle_media(
     message: Message,
     *,
@@ -748,6 +792,7 @@ async def handle_message(
     music_service: MusicService,
     db: Database,
     app_config: AppConfig,
+    digest_service: DigestService | None = None,
 ) -> None:
     if should_ignore_sender(message) or is_command(message):
         return
@@ -785,6 +830,17 @@ async def handle_message(
         return
 
     prompt_text = _strip_self_mention(text, bot_identity)
+    if app_config.digest.enabled and digest_service is not None:
+        digest_request = digest_service.extract_request(prompt_text)
+        if digest_request is not None:
+            await _handle_digest(
+                message,
+                request=digest_request,
+                digest_service=digest_service,
+                context_service=context_service,
+            )
+            return
+
     if app_config.music.enabled:
         music_request = music_service.extract_request(prompt_text)
         if music_request is not None:

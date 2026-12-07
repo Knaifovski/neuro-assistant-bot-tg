@@ -10,8 +10,7 @@ llm:
   short_char_limit: 600
   detailed_char_limit: 1000
 
-  # F-LLM-3: replied_text + последние 10 сообщений истории.
-  history_messages: 10
+  # Глубина истории задаётся в context.context_window_messages.
   max_input_chars: 4000
   max_history_chars: 1000
   max_replied_chars: 1000
@@ -152,6 +151,70 @@ music:
   # Автоудаление отправленных аудио из Telegram; 0 — не удалять.
   delete_sent_after_sec: 600
 
+context:
+  # Максимум сообщений на чат (включая закреплённые).
+  buffer_size: 300
+  # Срок хранения обычных сообщений.
+  ttl_hours: 24
+  # Последние N сообщений считаются закреплёнными и пересчитываются при вставке.
+  pinned_last_n: 10
+  # Срок хранения закреплённых; 0 — бессрочно.
+  pinned_ttl_hours: 0
+  # Как часто удалять просроченные сообщения.
+  cleanup_interval_minutes: 60
+  # Сколько последних сообщений подставлять в контекст LLM.
+  context_window_messages: 10
+  include_bot_messages_in_context: false
+  # Ленивая генерация «сути» для сообщений бота.
+  generate_bot_summary: false
+  use_bot_summary_in_context: true
+
+digest:
+  enabled: true
+  trigger_phrases:
+    - "что я пропустил"
+    - "что пропустил"
+    - "дайджест"
+    - "дайджеста"
+    - "сводка чата"
+    - "сводка"
+    - "сводку"
+    - "саммари"
+  # Сколько сообщений брать, если всплеск не найден и fallback_to_all=false.
+  message_count: 50
+  max_output_tokens: 800
+  # Технические лимиты, чтобы огромная стенограмма не улетела в модель/Telegram.
+  max_input_chars: 30000
+  max_output_chars: 4000
+  prompt: |
+    Ты делаешь краткую сводку обсуждения в Telegram-чате. Пиши по-русски,
+    без Markdown. Выдели главные темы, решения, вопросы и упомянутые факты.
+    Не пересказывай каждое сообщение подряд. Не выдумывай того, чего нет
+    в сообщениях. Если обсуждение бессвязное — скажи об этом.
+  include_bot_messages_in_digest: true
+  use_bot_summary_in_digest: true
+  # Порог паузы для автоопределения «горячего обсуждения».
+  burst_gap_minutes: 30
+  # Если всплеск не найден — брать все сообщения из БД.
+  burst_fallback_to_all: true
+  summary_by_count_enabled: true
+  min_messages_for_summary: 5
+  # Шаблоны периодов. Первое совпадение выигрывает.
+  period_patterns:
+    - pattern: 'за\s+сегодня'
+      kind: today
+    - pattern: 'за\s+вчера'
+      kind: yesterday
+    - pattern: 'за\s+(?:последний\s+)?час'
+      kind: hours
+      hours: 1
+    - pattern: 'за\s+(?:последние\s+)?(?P<hours>\d+)\s+час(?:а|ов)?'
+      kind: hours
+      hours_group: hours
+    - pattern: 'за\s+(?:последнюю\s+)?неделю'
+      kind: hours
+      hours: 168
+
 rate_limit:
   requests_per_minute: 10
   window_seconds: 60
@@ -159,7 +222,8 @@ rate_limit:
 
 database:
   path: data/bot.db
-  context_keep: 100
+  # Устарело: используйте context.buffer_size.
+  # context_keep: 100
 
 logging:
   level: INFO

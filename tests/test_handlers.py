@@ -16,8 +16,10 @@ from src.handlers.message import (
 )
 from src.services.context import ContextService
 from src.services.database import Database
+from src.services.digest import DigestService
 from src.services.media import DownloadedMedia
 from src.services.music import MusicService
+from src.services.summaries import BotSummaryService
 from src.services.web import WebPage
 from src.utils.errors import VisionError
 from src.utils.telegram import BotIdentity
@@ -103,10 +105,15 @@ class FakeMessage:
 class FakeLLM:
     def __init__(self) -> None:
         self.calls: list[tuple[list[dict], bool]] = []
+        self.raw_calls: list[list[dict]] = []
 
     async def complete(self, messages, *, detailed: bool = False) -> str:
         self.calls.append((messages, detailed))
         return "Подробный ответ" if detailed else "Короткий ответ"
+
+    async def complete_raw(self, messages, *, max_tokens=500, temperature=0.1) -> str:
+        self.raw_calls.append(messages)
+        return "Сводка чата"
 
 
 class FakeVision:
@@ -156,7 +163,7 @@ async def test_short_answer_creates_detail_button_and_cache(
     database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     message = FakeMessage()
 
@@ -194,7 +201,7 @@ async def test_short_answer_creates_detail_button_and_cache(
 
 async def test_detailed_trigger_has_no_button(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     message = FakeMessage("Расскажи подробнее")
 
@@ -214,7 +221,7 @@ async def test_detailed_trigger_has_no_button(database: Database) -> None:
 
 async def test_self_mention_is_stripped_from_prompt(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     message = FakeMessage("@TestBot привет сашка")
 
@@ -274,7 +281,7 @@ async def test_media_download_sends_video_and_cleans_up(
     database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     video_path = tmp_path / "work" / "video.mp4"
     video_path.parent.mkdir()
     video_path.write_bytes(b"x" * 1024)
@@ -314,7 +321,7 @@ async def test_web_page_context_goes_to_llm_and_detailed_payload(
     database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     page = WebPage(
         url="https://example.com/game",
@@ -356,7 +363,7 @@ async def test_web_page_context_goes_to_llm_and_detailed_payload(
 
 async def test_web_url_without_question_asks_for_summary(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     page = WebPage(
         url="https://example.com/article",
@@ -384,7 +391,7 @@ async def test_web_url_without_question_asks_for_summary(database: Database) -> 
 
 async def test_handle_message_routes_generic_url_to_web(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     page = WebPage(
         url="https://example.com/article",
@@ -414,7 +421,7 @@ async def test_handle_message_routes_generic_url_to_web(database: Database) -> N
 
 async def test_static_sticker_uses_vision_and_llm(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision("На стикере кот в шапке.")
     message = FakeMessage("")
@@ -456,7 +463,7 @@ async def test_animated_and_video_stickers_use_emoji(
     expected_kind: str,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")
@@ -488,7 +495,7 @@ async def test_animated_and_video_stickers_use_emoji(
 
 async def test_animated_sticker_without_emoji_gets_fallback(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")
@@ -511,7 +518,7 @@ async def test_animated_sticker_without_emoji_gets_fallback(database: Database) 
 
 async def test_sticker_download_error_gets_fallback(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")
@@ -534,7 +541,7 @@ async def test_sticker_download_error_gets_fallback(database: Database) -> None:
 
 async def test_sticker_vision_error_gets_fallback(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision(error=VisionError("bad image"))
     message = FakeMessage("")
@@ -557,7 +564,7 @@ async def test_handle_message_processes_private_sticker_without_caption(
     database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")
@@ -582,7 +589,7 @@ async def test_handle_message_processes_private_sticker_without_caption(
 
 async def test_group_sticker_without_mention_is_ignored(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")
@@ -608,9 +615,53 @@ async def test_group_sticker_without_mention_is_ignored(database: Database) -> N
     assert message.replies == []
 
 
+async def test_digest_trigger_replies_and_stores_bot_message(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    summaries = BotSummaryService(database, llm, config.context)  # type: ignore[arg-type]
+    context = ContextService(database, config.llm, config.context, summaries)
+    digest = DigestService(
+        database,
+        config.digest,
+        config.context,
+        llm,  # type: ignore[arg-type]
+        summaries,
+    )
+
+    for index in range(1, 6):
+        await context.store_user(
+            chat_id=100,
+            message_id=index,
+            user_id=1,
+            text=f"сообщение {index}",
+            author_name="Иван",
+        )
+
+    message = FakeMessage("дайджест", message_id=10)
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    assert message.replies[0].text == "Сводка чата"
+    assert llm.raw_calls
+    history = await database.get_history(100, limit=20)
+    assert history[-1].text == "Сводка чата"
+    assert history[-1].is_bot is True
+
+
 async def test_unsupported_media_with_mention_gets_fallback(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
-    context = ContextService(database, config.llm, config.database.context_keep)
+    context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")

@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BotCommand
 from pydantic import ValidationError
 
-from src.config import EnvSettings, ensure_runtime_dirs, load_config
+from src.config import AppConfig, EnvSettings, ensure_runtime_dirs, load_config
 from src.handlers import callback as callback_handlers
 from src.handlers import commands as command_handlers
 from src.handlers import message as message_handlers
@@ -21,11 +21,13 @@ from src.middlewares.ratelimit import RateLimitMiddleware
 from src.services.access import AccessService
 from src.services.context import ContextService
 from src.services.database import Database
+from src.services.digest import DigestService
 from src.services.health import HealthService, start_health_server
 from src.services.llm import LLMService
 from src.services.media import MediaService
 from src.services.music import MusicService
 from src.services.ratelimit import RateLimiter
+from src.services.summaries import BotSummaryService
 from src.services.vision import VisionService
 from src.services.web import WebService
 from src.utils.errors import ConfigError
@@ -44,6 +46,21 @@ async def _purge_loop(database: Database) -> None:
                 logger.info("expired_details_purged", extra={"removed": removed})
         except Exception:
             logger.exception("expired_details_purge_failed")
+
+
+async def _message_cleanup_loop(database: Database, app_config: AppConfig) -> None:
+    interval = app_config.context.cleanup_interval_minutes * 60
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            removed = await database.cleanup_expired_messages(
+                ttl_hours=app_config.context.ttl_hours,
+                pinned_ttl_hours=app_config.context.pinned_ttl_hours,
+            )
+            if removed:
+                logger.info("expired_messages_purged", extra={"removed": removed})
+        except Exception:
+            logger.exception("expired_messages_purge_failed")
 
 
 async def _deletion_loop(bot: Bot, database: Database) -> None:
@@ -107,6 +124,22 @@ async def main() -> None:
         raise SystemExit(1) from exc
 
     configure_logging(app_config.logging)
+    if "history_messages" in app_config.llm.model_fields_set:
+        logger.warning(
+            "deprecated_config_key",
+            extra={
+                "key": "llm.history_messages",
+                "replacement": "context.context_window_messages",
+            },
+        )
+    if "context_keep" in app_config.database.model_fields_set:
+        logger.warning(
+            "deprecated_config_key",
+            extra={
+                "key": "database.context_keep",
+                "replacement": "context.buffer_size",
+            },
+        )
     logger.info(
         "startup",
         extra={
@@ -118,6 +151,14 @@ async def main() -> None:
 
     database = Database(app_config.database.path)
     await database.connect()
+    await database.repin_all_chats(app_config.context.pinned_last_n)
+    removed = await database.cleanup_expired_messages(
+        ttl_hours=app_config.context.ttl_hours,
+        pinned_ttl_hours=app_config.context.pinned_ttl_hours,
+    )
+    await database.prune_all_chats(app_config.context.buffer_size)
+    if removed:
+        logger.info("startup_expired_messages_purged", extra={"removed": removed})
 
     media = MediaService(app_config.media)
     await media.cleanup_temp_dir()
@@ -139,10 +180,19 @@ async def main() -> None:
         limit=app_config.rate_limit.requests_per_minute,
         window_seconds=app_config.rate_limit.window_seconds,
     )
+    summaries = BotSummaryService(database, llm, app_config.context)
     context = ContextService(
         database,
         app_config.llm,
-        app_config.database.context_keep,
+        app_config.context,
+        summaries,
+    )
+    digest = DigestService(
+        database,
+        app_config.digest,
+        app_config.context,
+        llm,
+        summaries,
     )
 
     session = AiohttpSession(timeout=max(60.0, app_config.media.timeout_seconds))
@@ -193,6 +243,7 @@ async def main() -> None:
             "bot_identity": identity,
             "access_service": access,
             "context_service": context,
+            "digest_service": digest,
             "db": database,
             "llm_service": llm,
             "vision_service": vision,
@@ -218,6 +269,7 @@ async def main() -> None:
     runner = None
     purge_task: asyncio.Task[None] | None = None
     deletion_task: asyncio.Task[None] | None = None
+    message_cleanup_task: asyncio.Task[None] | None = None
     try:
         runner = await start_health_server(
             health,
@@ -228,6 +280,10 @@ async def main() -> None:
         deletion_task = asyncio.create_task(
             _deletion_loop(bot, database),
             name="deletion-loop",
+        )
+        message_cleanup_task = asyncio.create_task(
+            _message_cleanup_loop(database, app_config),
+            name="message-cleanup-loop",
         )
 
         logger.info(
@@ -247,6 +303,9 @@ async def main() -> None:
         if deletion_task is not None:
             deletion_task.cancel()
             await asyncio.gather(deletion_task, return_exceptions=True)
+        if message_cleanup_task is not None:
+            message_cleanup_task.cancel()
+            await asyncio.gather(message_cleanup_task, return_exceptions=True)
         if runner is not None:
             with contextlib.suppress(Exception):
                 await runner.cleanup()

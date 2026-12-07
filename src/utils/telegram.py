@@ -29,6 +29,19 @@ def message_text(message: Message) -> str:
     return (message.text or message.caption or "").strip()
 
 
+def message_author_name(message: Message) -> str | None:
+    """Имя автора для дайджеста: full_name, @username или id."""
+
+    user = message.from_user
+    if user is None:
+        return None
+    name = str(getattr(user, "full_name", "") or "").strip()
+    if not name:
+        username = str(getattr(user, "username", "") or "").strip()
+        name = f"@{username}" if username else str(user.id)
+    return name[:100]
+
+
 def message_has_media(message: Message) -> bool:
     return any(
         getattr(message, name, None) is not None

@@ -8,7 +8,12 @@ from aiogram import BaseMiddleware
 from aiogram.types import Message, TelegramObject
 
 from src.services.context import ContextService
-from src.utils.telegram import is_command, message_text, should_ignore_sender
+from src.utils.telegram import (
+    is_command,
+    message_author_name,
+    message_text,
+    should_ignore_sender,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +41,7 @@ class ContextMiddleware(BaseMiddleware):
                         message_id=event.message_id,
                         user_id=event.from_user.id if event.from_user else None,
                         text=text,
+                        author_name=message_author_name(event),
                     )
                 except Exception:
                     logger.exception(
