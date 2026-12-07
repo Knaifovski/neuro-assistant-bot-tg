@@ -15,6 +15,7 @@ from src.handlers.callback import detail_keyboard
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestError, DigestRequest, DigestService
+from src.services.intent import IntentDecision, IntentRouter
 from src.services.llm import LLMService
 from src.services.media import DownloadedMedia, MediaService, is_supported_url
 from src.services.music import (
@@ -36,6 +37,7 @@ from src.utils.telegram import (
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
+    is_help_request,
     message_text,
     replied_text,
     should_ignore_sender,
@@ -44,6 +46,7 @@ from src.utils.telegram import (
 )
 from src.utils.texts import (
     DETAIL_CALLBACK_PREFIX,
+    HELP_TEXT,
     MEDIA_DEFAULT_TITLE,
     MEDIA_DOWNLOADING_TEMPLATE,
     MEDIA_PROBE_TEXT,
@@ -570,10 +573,16 @@ async def _handle_llm(
 
     try:
         async with typing_indicator(message.bot, message.chat.id):
-            history = await context_service.get_history(
-                chat_id=message.chat.id,
-                exclude_message_id=message.message_id,
+            include_history = context_service.should_include_history(
+                text=prompt_text,
+                has_reply=message.reply_to_message is not None,
             )
+            history = []
+            if include_history:
+                history = await context_service.get_history(
+                    chat_id=message.chat.id,
+                    exclude_message_id=message.message_id,
+                )
             if detailed:
                 prompt = context_service.build_messages(
                     history=history,
@@ -686,6 +695,34 @@ async def _handle_digest(
         await _reply_fallback(message, exc)
 
 
+async def _reply_help(message: Message, context_service: ContextService) -> None:
+    sent = await _safe_reply(message, HELP_TEXT)
+    await _store_assistant_safe(
+        context_service,
+        chat_id=message.chat.id,
+        message_id=sent.message_id if sent is not None else None,
+        text=HELP_TEXT,
+    )
+
+
+async def _classify_digest_intent(
+    intent_router: IntentRouter,
+    context_service: ContextService,
+    message: Message,
+    text: str,
+) -> IntentDecision | None:
+    history = await context_service.get_recent_user_texts(
+        chat_id=message.chat.id,
+        limit=intent_router.context_messages,
+        exclude_message_id=message.message_id,
+    )
+    return await intent_router.classify(
+        text,
+        replied_text=replied_text(message),
+        history=history,
+    )
+
+
 async def _handle_media(
     message: Message,
     *,
@@ -793,6 +830,7 @@ async def handle_message(
     db: Database,
     app_config: AppConfig,
     digest_service: DigestService | None = None,
+    intent_router: IntentRouter | None = None,
 ) -> None:
     if should_ignore_sender(message) or is_command(message):
         return
@@ -830,33 +868,30 @@ async def handle_message(
         return
 
     prompt_text = _strip_self_mention(text, bot_identity)
+    digest_match = None
     if app_config.digest.enabled and digest_service is not None:
-        digest_request = digest_service.extract_request(prompt_text)
-        if digest_request is not None:
+        digest_match = digest_service.classify(prompt_text)
+
+    guarded = intent_router is not None and intent_router.is_guarded(prompt_text)
+
+    try:
+        # 1. Явный дайджест. Guard не даёт сработать на «что такое дайджест?» и т.п.
+        if (
+            digest_match is not None
+            and digest_match.strength == "strong"
+            and not guarded
+            and digest_service is not None
+        ):
             await _handle_digest(
                 message,
-                request=digest_request,
+                request=digest_match.request,
                 digest_service=digest_service,
                 context_service=context_service,
             )
             return
 
-    if app_config.music.enabled:
-        music_request = music_service.extract_request(prompt_text)
-        if music_request is not None:
-            await _handle_music(
-                message,
-                request=music_request,
-                music_service=music_service,
-                llm_service=llm_service,
-                context_service=context_service,
-                db=db,
-                app_config=app_config,
-            )
-            return
-
-    url = _candidate_url(message, text)
-    try:
+        # 2. Явная ссылка важнее weak-дайджеста и музыки.
+        url = _candidate_url(message, text)
         if url and is_supported_url(url):
             if app_config.media.enabled:
                 await _handle_media(
@@ -881,6 +916,113 @@ async def handle_message(
             )
             return
 
+        # 3. Guard: не запускаем действия, отвечаем help или обычным LLM.
+        if guarded:
+            if is_help_request(prompt_text):
+                await _reply_help(message, context_service)
+            else:
+                await _handle_llm(
+                    message,
+                    text=text,
+                    context_service=context_service,
+                    llm_service=llm_service,
+                    db=db,
+                    app_config=app_config,
+                    bot_identity=bot_identity,
+                )
+            return
+
+        router_attempted = False
+
+        # 4. Weak-дайджест: «дайджест новостей», «саммари этого сообщения»,
+        # «сводка за час» и т.п.
+        if digest_match is not None and digest_match.strength == "weak":
+            if intent_router is None:
+                # Совместимость со старым поведением, если роутер не подключён.
+                if digest_service is not None:
+                    await _handle_digest(
+                        message,
+                        request=digest_match.request,
+                        digest_service=digest_service,
+                        context_service=context_service,
+                    )
+                    return
+            elif app_config.intent_router.enabled and digest_service is not None:
+                router_attempted = True
+                decision = await _classify_digest_intent(
+                    intent_router,
+                    context_service,
+                    message,
+                    prompt_text,
+                )
+                if decision is not None and decision.intent.startswith("digest"):
+                    request = digest_service.request_from_intent(
+                        intent=decision.intent,
+                        count=decision.count,
+                        period_kind=decision.period_kind,
+                        period_hours=decision.period_hours,
+                    )
+                    if request is not None and not app_config.intent_router.dry_run:
+                        await _handle_digest(
+                            message,
+                            request=request,
+                            digest_service=digest_service,
+                            context_service=context_service,
+                        )
+                        return
+
+        # 5. Явная музыка. LLM её не запускает.
+        if app_config.music.enabled:
+            music_request = music_service.extract_request(prompt_text)
+            if music_request is not None:
+                await _handle_music(
+                    message,
+                    request=music_request,
+                    music_service=music_service,
+                    llm_service=llm_service,
+                    context_service=context_service,
+                    db=db,
+                    app_config=app_config,
+                )
+                return
+
+        # 6. Prefilter: парафразы вроде «что тут было», «о чём говорили»,
+        # «а за вчера?».
+        if (
+            intent_router is not None
+            and app_config.intent_router.enabled
+            and not router_attempted
+            and digest_service is not None
+            and intent_router.matches_prefilter(prompt_text)
+        ):
+            decision = await _classify_digest_intent(
+                intent_router,
+                context_service,
+                message,
+                prompt_text,
+            )
+            if decision is not None and decision.intent.startswith("digest"):
+                request = digest_service.request_from_intent(
+                    intent=decision.intent,
+                    count=decision.count,
+                    period_kind=decision.period_kind,
+                    period_hours=decision.period_hours,
+                )
+                if request is not None and not app_config.intent_router.dry_run:
+                    await _handle_digest(
+                        message,
+                        request=request,
+                        digest_service=digest_service,
+                        context_service=context_service,
+                    )
+                    return
+
+        # 7. Help — дешёвый regex, без LLM-роутера.
+        if is_help_request(prompt_text):
+            await _reply_help(message, context_service)
+            return
+
+        # 8. Обычный LLM.
         await _handle_llm(
             message,
             text=text,

@@ -168,12 +168,100 @@ async def test_context_window_and_bot_filter(database: Database) -> None:
         author_name="Сашка",
     )
 
-    config = make_context_config(context_window_messages=3)
+    config = make_context_config(
+        context_window_messages=3,
+        include_last_bot_message_in_history=False,
+    )
     service = ContextService(database, LLMConfig(), config)
     history = await service.get_history(chat_id=100)
 
     # Берём последние 3 сообщения окна, затем убираем из них бота.
     assert [item.text for item in history] == ["user 3", "user 4"]
+
+
+async def test_get_history_includes_last_bot_message(database: Database) -> None:
+    await add(database, message_id=1, text="user 1", now=1000)
+    await add(
+        database,
+        message_id=2,
+        text="bot answer",
+        role="assistant",
+        is_bot=True,
+        now=1001,
+    )
+    await add(database, message_id=3, text="user 2", now=1002)
+    await add(database, message_id=4, text="user 3", now=1003)
+
+    config = make_context_config(
+        context_window_messages=2,
+        include_last_bot_message_in_history=True,
+    )
+    service = ContextService(database, LLMConfig(), config)
+    history = await service.get_history(chat_id=100)
+
+    assert [item.text for item in history] == ["bot answer", "user 2", "user 3"]
+
+
+async def test_get_history_can_skip_last_bot_message(database: Database) -> None:
+    await add(database, message_id=1, text="user 1", now=1000)
+    await add(
+        database,
+        message_id=2,
+        text="bot answer",
+        role="assistant",
+        is_bot=True,
+        now=1001,
+    )
+    await add(database, message_id=3, text="user 2", now=1002)
+
+    config = make_context_config(
+        context_window_messages=3,
+        include_last_bot_message_in_history=False,
+    )
+    service = ContextService(database, LLMConfig(), config)
+    history = await service.get_history(chat_id=100)
+
+    assert [item.text for item in history] == ["user 1", "user 2"]
+
+
+def test_should_include_history_trigger_or_reply() -> None:
+    service = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=LLMConfig(),
+        context_config=make_context_config(chat_history_mode="trigger_or_reply"),
+    )
+
+    assert service.should_include_history(text="привет", has_reply=False) is False
+    assert service.should_include_history(text="что думаешь?", has_reply=False) is True
+    assert service.should_include_history(text="а она?", has_reply=False) is True
+    assert service.should_include_history(text="разжуй", has_reply=False) is True
+    assert service.should_include_history(text="привет", has_reply=True) is True
+
+
+def test_should_include_history_modes_and_word_boundaries() -> None:
+    always = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=LLMConfig(),
+        context_config=make_context_config(chat_history_mode="always"),
+    )
+    never = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=LLMConfig(),
+        context_config=make_context_config(chat_history_mode="never"),
+    )
+    only_he = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=LLMConfig(),
+        context_config=make_context_config(
+            chat_history_mode="trigger_or_reply",
+            chat_history_triggers=["а он"],
+        ),
+    )
+
+    assert always.should_include_history(text="привет", has_reply=False) is True
+    assert never.should_include_history(text="что думаешь?", has_reply=True) is False
+    assert only_he.should_include_history(text="а она?", has_reply=False) is False
+    assert only_he.should_include_history(text="а он?", has_reply=False) is True
 
 
 class SummaryLLM:
@@ -221,10 +309,11 @@ async def test_lazy_bot_summary_is_generated_and_cached(database: Database) -> N
     assert len(llm.calls) == 1
 
     prompt = service.build_messages(history=history, current_text="что думаешь?")
-    assert prompt.messages[-2] == {
-        "role": "assistant",
-        "content": "Бот предложил созвониться.",
-    }
+    content = prompt.messages[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" in content
+    assert "Бот предложил созвониться." in content
+    assert "<<<CURRENT_REQUEST>>>" in content
+    assert "что думаешь?" in content
 
 
 async def test_lazy_bot_summary_falls_back_to_text_on_llm_error(
@@ -343,7 +432,11 @@ def test_build_prompt_uses_reply_and_detailed_suffix() -> None:
         detailed_suffix="SUFFIX",
         persona_prompt="",
     )
-    service = ContextService(database=None, config=config, context_config=ContextConfig())  # type: ignore[arg-type]
+    service = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=config,
+        context_config=ContextConfig(include_last_bot_message_in_history=False),
+    )
 
     from src.services.database import StoredMessage
 
@@ -363,14 +456,24 @@ def test_build_prompt_uses_reply_and_detailed_suffix() -> None:
         detailed=True,
     )
 
-    assert prompt.messages[0] == {"role": "system", "content": "SYSTEM"}
+    assert len(prompt.messages) == 2
+    system = prompt.messages[0]["content"]
+    assert system.startswith("SYSTEM")
+    assert "Не отвечай на сообщения из истории" in system
     assert prompt.messages[-1]["role"] == "user"
     content = prompt.messages[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" in content
+    assert "u1" in content
+    assert "u2" in content
+    assert "u3" in content
+    # По умолчанию сообщения бота в контекст не попадают.
+    assert "a1" not in content
+    assert "a2" not in content
+    assert "a3" not in content
     assert "quoted" in content
     assert "current" in content
-    assert content.endswith("SUFFIX")
-    # По умолчанию сообщения бота в контекст не попадают.
-    assert [item["content"] for item in prompt.messages[1:-1]] == ["u1", "u2", "u3"]
+    assert "SUFFIX" in content
+    assert "<<<CURRENT_REQUEST>>>" in content
 
 
 def test_payload_json_roundtrip() -> None:
@@ -395,7 +498,21 @@ def test_build_prompt_includes_web_context() -> None:
     content = prompt.messages[-1]["content"]
     assert "Put Out The Sun" in content
     assert "это че за игра" in content
-    assert "Запрос пользователя:" in content
+    assert "<<<CURRENT_REQUEST>>>" in content
+
+
+def test_build_prompt_without_history_has_no_history_instruction() -> None:
+    config = LLMConfig(system_prompt="SYSTEM", persona_prompt="")
+    service = ContextService(database=None, config=config, context_config=ContextConfig())  # type: ignore[arg-type]
+
+    prompt = service.build_messages(history=[], current_text="2+2?")
+
+    assert len(prompt.messages) == 2
+    assert prompt.messages[0]["content"] == "SYSTEM"
+    content = prompt.messages[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" not in content
+    assert "<<<CURRENT_REQUEST>>>" in content
+    assert "2+2?" in content
 
 
 def test_system_prompt_contains_bot_identity_and_persona() -> None:

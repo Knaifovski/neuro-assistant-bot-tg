@@ -23,6 +23,7 @@ from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestService
 from src.services.health import HealthService, start_health_server
+from src.services.intent import IntentRouter
 from src.services.llm import LLMService
 from src.services.media import MediaService
 from src.services.music import MusicService
@@ -194,6 +195,7 @@ async def main() -> None:
         llm,
         summaries,
     )
+    intent_router = IntentRouter(llm, app_config.intent_router)
 
     session = AiohttpSession(timeout=max(60.0, app_config.media.timeout_seconds))
     bot = Bot(token=env.bot_token, session=session)
@@ -244,6 +246,7 @@ async def main() -> None:
             "access_service": access,
             "context_service": context,
             "digest_service": digest,
+            "intent_router": intent_router,
             "db": database,
             "llm_service": llm,
             "vision_service": vision,

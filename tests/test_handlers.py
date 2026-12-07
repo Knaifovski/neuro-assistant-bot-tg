@@ -17,6 +17,7 @@ from src.handlers.message import (
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestService
+from src.services.intent import IntentDecision
 from src.services.media import DownloadedMedia
 from src.services.music import MusicService
 from src.services.summaries import BotSummaryService
@@ -25,6 +26,7 @@ from src.utils.errors import VisionError
 from src.utils.telegram import BotIdentity
 from src.utils.texts import (
     DETAIL_CALLBACK_PREFIX,
+    HELP_TEXT,
     STICKER_DOWNLOAD_FAILED_TEXT,
     STICKER_VISION_FAILED_TEXT,
     UNSUPPORTED_MEDIA_TEXT,
@@ -157,6 +159,30 @@ async def database(tmp_path: Path):
         yield db
     finally:
         await db.close()
+
+
+async def make_digest_services(database: Database, config, llm):
+    summaries = BotSummaryService(database, llm, config.context)
+    context = ContextService(database, config.llm, config.context, summaries)
+    digest = DigestService(
+        database,
+        config.digest,
+        config.context,
+        llm,
+        summaries,
+    )
+    return context, digest
+
+
+async def seed_messages(context: ContextService, count: int = 5) -> None:
+    for index in range(1, count + 1):
+        await context.store_user(
+            chat_id=100,
+            message_id=index,
+            user_id=1,
+            text=f"сообщение {index}",
+            author_name="Иван",
+        )
 
 
 async def test_short_answer_creates_detail_button_and_cache(
@@ -315,6 +341,32 @@ class FakeWebService:
     async def fetch(self, url: str) -> WebPage:
         self.calls.append(url)
         return self.page
+
+
+class FakeRouter:
+    context_messages = 2
+
+    def __init__(
+        self,
+        decision: IntentDecision | None = None,
+        *,
+        guarded: bool = False,
+        prefilter: bool = False,
+    ) -> None:
+        self.decision = decision
+        self.guarded = guarded
+        self.prefilter = prefilter
+        self.calls: list[tuple[str, str | None, list[str]]] = []
+
+    def is_guarded(self, text: str) -> bool:
+        return self.guarded
+
+    def matches_prefilter(self, text: str) -> bool:
+        return self.prefilter
+
+    async def classify(self, text, *, replied_text=None, history=None):
+        self.calls.append((text, replied_text, history or []))
+        return self.decision
 
 
 async def test_web_page_context_goes_to_llm_and_detailed_payload(
@@ -657,6 +709,405 @@ async def test_digest_trigger_replies_and_stores_bot_message(database: Database)
     history = await database.get_history(100, limit=20)
     assert history[-1].text == "Сводка чата"
     assert history[-1].is_bot is True
+
+
+async def test_strong_digest_does_not_call_router(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    router = FakeRouter(IntentDecision(intent="chat", confidence=0.99))
+    message = FakeMessage("саммари по 5 сообщениям", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert router.calls == []
+    assert message.replies[0].text == "Сводка чата"
+
+
+async def test_weak_digest_routes_via_llm_router(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    router = FakeRouter(
+        IntentDecision(
+            intent="digest_period",
+            confidence=0.9,
+            period_kind="hour",
+        )
+    )
+    message = FakeMessage("сводка за час", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert len(router.calls) == 1
+    assert message.replies[0].text == "Сводка чата"
+
+
+async def test_weak_digest_without_router_keeps_working(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    message = FakeMessage("сводка за час", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    assert message.replies[0].text == "Сводка чата"
+
+
+async def test_weak_digest_router_chat_falls_back_to_llm(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    router = FakeRouter(IntentDecision(intent="chat", confidence=0.9))
+    message = FakeMessage("сводка за час", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert len(router.calls) == 1
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_guard_skips_digest_and_uses_llm(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    router = FakeRouter(
+        IntentDecision(intent="digest_auto", confidence=0.99),
+        guarded=True,
+    )
+    message = FakeMessage("что такое дайджест?", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert router.calls == []
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_url_beats_weak_digest(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    page = WebPage(
+        url="https://example.com/article",
+        final_url="https://example.com/article",
+        title="Статья",
+        text="Текст статьи.",
+    )
+    web = FakeWebService(page)
+    router = FakeRouter(
+        IntentDecision(intent="digest_auto", confidence=0.99),
+        prefilter=True,
+    )
+    message = FakeMessage("сводка этой статьи https://example.com/article", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=web,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert web.calls == ["https://example.com/article"]
+    assert router.calls == []
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_help_request_returns_help_without_router(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    router = FakeRouter(IntentDecision(intent="digest_auto", confidence=0.99))
+    message = FakeMessage("что ты умеешь?", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert router.calls == []
+    assert message.replies[0].text == HELP_TEXT
+
+
+async def test_prefilter_routes_paraphrase_to_digest(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    router = FakeRouter(
+        IntentDecision(intent="digest_auto", confidence=0.9),
+        prefilter=True,
+    )
+    message = FakeMessage("что тут было", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert len(router.calls) == 1
+    assert message.replies[0].text == "Сводка чата"
+
+
+async def test_prefilter_dry_run_falls_back_to_chat(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config.intent_router.dry_run = True
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    router = FakeRouter(
+        IntentDecision(intent="digest_auto", confidence=0.9),
+        prefilter=True,
+    )
+    message = FakeMessage("что тут было", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert len(router.calls) == 1
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_detailed_new_word_sets_detailed_mode(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    router = FakeRouter(IntentDecision(intent="chat", confidence=0.99))
+    message = FakeMessage("разжуй", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        intent_router=router,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert llm.calls[-1][1] is True
+    assert message.replies[0].text == "Подробный ответ"
+
+
+async def test_llm_self_contained_question_has_no_chat_history(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    await context.store_assistant(
+        chat_id=100,
+        message_id=99,
+        text="прошлый ответ бота",
+    )
+    message = FakeMessage("Сколько будет 2+2?", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    prompt = llm.calls[-1][0]
+    assert len(prompt) == 2
+    user_content = prompt[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" not in user_content
+    assert "сообщение 1" not in user_content
+    assert "прошлый ответ бота" not in user_content
+    assert "<<<CURRENT_REQUEST>>>" in user_content
+    assert "2+2" in user_content
+    assert "Не отвечай на сообщения из истории" not in prompt[0]["content"]
+
+
+async def test_llm_trigger_includes_chat_history_and_last_bot(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    await context.store_assistant(
+        chat_id=100,
+        message_id=99,
+        text="прошлый ответ бота",
+    )
+    message = FakeMessage("что думаешь?", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    prompt = llm.calls[-1][0]
+    assert "Не отвечай на сообщения из истории" in prompt[0]["content"]
+    user_content = prompt[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" in user_content
+    assert "сообщение 1" in user_content
+    assert "[Последний ответ бота]" in user_content
+    assert "прошлый ответ бота" in user_content
+    assert "<<<CURRENT_REQUEST>>>" in user_content
+    assert "что думаешь" in user_content
+
+
+async def test_llm_reply_includes_chat_history(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    message = FakeMessage("привет", message_id=10)
+    message.reply_to_message = SimpleNamespace(text="предыдущее сообщение", caption=None)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    prompt = llm.calls[-1][0]
+    user_content = prompt[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" in user_content
+    assert "сообщение 5" in user_content
+    assert "Сообщение, на которое отвечают:" in user_content
+    assert "предыдущее сообщение" in user_content
+    assert "<<<CURRENT_REQUEST>>>" in user_content
+    assert "привет" in user_content
 
 
 async def test_unsupported_media_with_mention_gets_fallback(database: Database) -> None:

@@ -151,11 +151,12 @@ class LLMService:
         *,
         max_tokens: int = 500,
         temperature: float = 0.1,
+        model: str | None = None,
     ) -> str:
         """Ответ без обрезки — для служебных JSON-запросов (ранжирование)."""
 
         payload: dict[str, Any] = {
-            "model": self._config.model,
+            "model": model or self._config.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,

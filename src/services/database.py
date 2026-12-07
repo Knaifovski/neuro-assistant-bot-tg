@@ -378,6 +378,29 @@ class Database:
             exclude_message_id=exclude_message_id,
         )
 
+    async def get_last_bot_message(
+        self,
+        chat_id: int,
+        *,
+        exclude_message_id: int | None = None,
+    ) -> StoredMessage | None:
+        sql = (
+            f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages "
+            "WHERE chat_id = ? AND is_bot = 1"
+        )
+        params: list[object] = [chat_id]
+        if exclude_message_id is not None:
+            sql += " AND (message_id IS NULL OR message_id != ?)"
+            params.append(exclude_message_id)
+        sql += " ORDER BY created_ts DESC, id DESC LIMIT 1"
+
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(sql, params)
+            row = await cursor.fetchone()
+            await cursor.close()
+        return self._row_to_message(row) if row is not None else None
+
     async def get_messages_since(
         self,
         chat_id: int,

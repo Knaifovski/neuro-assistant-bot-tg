@@ -13,9 +13,25 @@ from aiogram.types import Message
 logger = logging.getLogger(__name__)
 
 DETAILED_WORDS_RE = re.compile(
-    r"(?<![\w])(подробно|подробнее|подробней|детально|разверни|развернуть)(?![\w])",
+    r"(?<![\w])("
+    r"подробн\w*|детальн\w*|разверн\w*|"
+    r"разжуй|разжевать|по\s+шагам|распиши|расписать|углубленно"
+    r")(?![\w])",
     re.IGNORECASE,
 )
+
+HELP_RE = re.compile(
+    r"(?<![\w])("
+    r"что\s+ты\s+умеешь|что\s+умеешь|"
+    r"какие\s+(?:есть\s+)?команд\w*|"
+    r"помощь\s+по\s+боту|"
+    r"как\s+пользоваться|"
+    r"что\s+ты\s+можешь|что\s+можешь"
+    r")(?![\w])",
+    re.IGNORECASE,
+)
+
+HELP_EXACT_RE = re.compile(r"^\s*(?:помощь|help|хелп)\s*[!?.]*\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -82,6 +98,11 @@ def is_command(message: Message) -> bool:
 
 def is_detailed_request(text: str) -> bool:
     return bool(DETAILED_WORDS_RE.search(text or ""))
+
+
+def is_help_request(text: str) -> bool:
+    value = text or ""
+    return bool(HELP_RE.search(value) or HELP_EXACT_RE.match(value))
 
 
 def _utf16_slice(text: str, offset: int, length: int) -> str:

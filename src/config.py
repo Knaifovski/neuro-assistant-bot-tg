@@ -325,6 +325,73 @@ class MusicConfig(BaseModel):
         return self.max_file_size_mb * 1024 * 1024
 
 
+def _default_chat_history_triggers() -> list[str]:
+    return [
+        "что думаешь",
+        "что скажешь",
+        "как считаешь",
+        "твоё мнение",
+        "твое мнение",
+        "а что по",
+        "а что с",
+        "а что там",
+        "а как",
+        "а он",
+        "а она",
+        "а они",
+        "а это",
+        "а там",
+        "а тут",
+        "а завтра",
+        "а вчера",
+        "а сегодня",
+        "а если",
+        "а почему",
+        "а зачем",
+        "почему",
+        "зачем",
+        "и что",
+        "ну и",
+        "тогда",
+        "что там",
+        "как там",
+        "что с",
+        "что по",
+        "в итоге",
+        "чем закончилось",
+        "как оно",
+        "что решили",
+        "что вышло",
+        "как прошло",
+        "продолжи",
+        "продолжай",
+        "продолжение",
+        "переведи",
+        "объясни",
+        "кратко",
+        "подробнее",
+        "детальнее",
+        "разжуй",
+        "разжевать",
+        "по шагам",
+        "распиши",
+        "расписать",
+        "углубленно",
+        "норм?",
+        "нормально?",
+        "согласен",
+        "серьёзно",
+        "правда",
+        "точно",
+        "что это",
+        "это что",
+        "это норм",
+        "как тебе",
+        "как вам",
+        "что не так",
+    ]
+
+
 class ContextConfig(BaseModel):
     """Хранение сообщений чата и окно контекста для LLM."""
 
@@ -336,6 +403,13 @@ class ContextConfig(BaseModel):
     pinned_ttl_hours: int = Field(default=0, ge=0, le=8760)
     cleanup_interval_minutes: int = Field(default=60, ge=1, le=1440)
     context_window_messages: int = Field(default=10, ge=1, le=1000)
+    chat_history_mode: Literal["always", "trigger_or_reply", "never"] = (
+        "trigger_or_reply"
+    )
+    chat_history_triggers: list[str] = Field(
+        default_factory=_default_chat_history_triggers
+    )
+    include_last_bot_message_in_history: bool = True
     include_bot_messages_in_context: bool = False
     generate_bot_summary: bool = False
     use_bot_summary_in_context: bool = True
@@ -345,6 +419,23 @@ class ContextConfig(BaseModel):
         if self.pinned_last_n > self.buffer_size:
             raise ValueError("context.pinned_last_n не может быть больше context.buffer_size")
         return self
+
+    @field_validator("chat_history_triggers")
+    @classmethod
+    def _validate_chat_history_triggers(cls, value: list[str]) -> list[str]:
+        triggers: list[str] = []
+        seen: set[str] = set()
+        for trigger in value:
+            if not isinstance(trigger, str) or not trigger.strip():
+                raise ValueError(
+                    "context.chat_history_triggers должен быть списком непустых строк"
+                )
+            normalized = " ".join(trigger.split())
+            key = normalized.casefold().replace("ё", "е")
+            if key not in seen:
+                seen.add(key)
+                triggers.append(normalized)
+        return triggers
 
 
 class PeriodPattern(BaseModel):
@@ -477,6 +568,108 @@ class DigestConfig(BaseModel):
         return value.strip()
 
 
+def _default_guard_patterns() -> list[str]:
+    return [
+        "что такое",
+        "что значит",
+        "как работает",
+        "как сделать",
+        "как пользоваться",
+        "зачем",
+        "почему",
+        "научи",
+        "не надо",
+        "не нужно",
+        "не хочу",
+        "отмени",
+        "без сводк",
+        "без дайджест",
+        "погод",
+        "новост",
+        "статье",
+        "статьи",
+        "статью",
+        "статьей",
+        "статей",
+        "рецепт",
+        "это сообщение",
+        "этого сообщения",
+        "этому сообщению",
+        "этим сообщением",
+        "этот текст",
+        "этого текста",
+        "этому тексту",
+        "этим текстом",
+        "этот пост",
+        "этого поста",
+        "перескажи это",
+        "суммируй это",
+    ]
+
+
+def _default_prefilter_phrases() -> list[str]:
+    return [
+        "что было",
+        "что тут было",
+        "что было в чате",
+        "о чём говорили",
+        "о чем говорили",
+        "о чём шла речь",
+        "о чем шла речь",
+        "о чём был разговор",
+        "о чем был разговор",
+        "выжимк",
+        "кратко что было",
+        "кратко о чём",
+        "кратко о чем",
+        "tldr",
+        "tl;dr",
+        "summary",
+        "recap",
+        "what did i miss",
+        "а за",
+        "а по",
+        "а если",
+    ]
+
+
+class IntentRouterConfig(BaseModel):
+    """LLM-роутер для неоднозначных запросов дайджеста."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    dry_run: bool = False
+    model: str = ""
+    timeout_seconds: float = Field(default=8.0, gt=0.0)
+    min_confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    max_output_tokens: int = Field(default=160, gt=0, le=1024)
+    max_input_chars: int = Field(default=1200, gt=0)
+    context_messages: int = Field(default=2, ge=0, le=10)
+    prefilter_enabled: bool = True
+    guard_patterns: list[str] = Field(default_factory=_default_guard_patterns)
+    prefilter_phrases: list[str] = Field(default_factory=_default_prefilter_phrases)
+
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("guard_patterns", "prefilter_phrases")
+    @classmethod
+    def _validate_phrases(cls, value: list[str]) -> list[str]:
+        result: list[str] = []
+        seen: set[str] = set()
+        for phrase in value:
+            if not isinstance(phrase, str) or not phrase.strip():
+                raise ValueError("intent_router: паттерны и фразы должны быть строками")
+            normalized = " ".join(phrase.casefold().replace("ё", "е").split())
+            if normalized not in seen:
+                seen.add(normalized)
+                result.append(phrase.strip())
+        return result
+
+
 class DatabaseConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -534,6 +727,7 @@ class AppConfig(BaseModel):
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     context: ContextConfig = Field(default_factory=ContextConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
+    intent_router: IntentRouterConfig = Field(default_factory=IntentRouterConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     health: HealthConfig = Field(default_factory=HealthConfig)

@@ -122,6 +122,93 @@ def test_extract_request_prioritizes_count_over_period() -> None:
     assert service.extract_request("просто вопрос") is None
 
 
+def test_digest_strength_classification() -> None:
+    service = make_service(database=None)  # type: ignore[arg-type]
+
+    strong = [
+        "дайджест",
+        "саммари",
+        "сводка",
+        "дайджест за час",
+        "саммари за час",
+        "что я пропустил",
+        "сводка чата",
+        "саммари по 50 сообщениям",
+    ]
+    weak = [
+        "дайджест новостей за час",
+        "сводка за час",
+        "сводка погоды",
+        "саммари этого сообщения",
+        "дайджест, пожалуйста",
+    ]
+
+    for text in strong:
+        match = service.classify(text)
+        assert match is not None, text
+        assert match.strength == "strong", text
+
+    for text in weak:
+        match = service.classify(text)
+        assert match is not None, text
+        assert match.strength == "weak", text
+
+
+def test_make_period_from_router_slots() -> None:
+    service = make_service(database=None)  # type: ignore[arg-type]
+
+    today = service.make_period("today")
+    assert today is not None
+    assert today.start_ts == NOW.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+    yesterday = service.make_period("yesterday")
+    assert yesterday is not None
+    assert yesterday.start_ts == (
+        NOW.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    ).timestamp()
+
+    hour = service.make_period("hour")
+    assert hour is not None
+    assert hour.start_ts == (NOW - timedelta(hours=1)).timestamp()
+
+    hours = service.make_period("hours", 3)
+    assert hours is not None
+    assert hours.start_ts == (NOW - timedelta(hours=3)).timestamp()
+
+    week = service.make_period("week")
+    assert week is not None
+    assert week.start_ts == (NOW - timedelta(hours=168)).timestamp()
+
+    assert service.make_period("hours") is None
+    assert service.make_period("unknown") is None
+
+
+def test_request_from_router_intent() -> None:
+    service = make_service(database=None)  # type: ignore[arg-type]
+
+    auto = service.request_from_intent(intent="digest_auto")
+    assert auto is not None
+    assert auto.count is None
+    assert auto.period is None
+
+    count = service.request_from_intent(intent="digest_count", count=50)
+    assert count is not None
+    assert count.count == 50
+
+    period = service.request_from_intent(
+        intent="digest_period",
+        period_kind="hours",
+        period_hours=2,
+    )
+    assert period is not None
+    assert period.period is not None
+    assert period.period.label == "2 часа"
+
+    assert service.request_from_intent(intent="digest_count") is None
+    assert service.request_from_intent(intent="digest_period", period_kind="week") is not None
+    assert service.request_from_intent(intent="chat") is None
+
+
 def test_extract_request_supports_last_messages_phrasing() -> None:
     service = make_service(database=None)  # type: ignore[arg-type]
 

@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 
 from src.config import ContextConfig, DigestConfig, PeriodPattern
 from src.services.database import Database, StoredMessage
@@ -91,6 +92,12 @@ class DigestRequest:
 
 
 @dataclass(frozen=True)
+class DigestMatch:
+    request: DigestRequest
+    strength: Literal["strong", "weak"]
+
+
+@dataclass(frozen=True)
 class _CompiledPeriod:
     config: PeriodPattern
     regex: re.Pattern[str]
@@ -148,16 +155,25 @@ class DigestService:
             compiled.append((phrase, pattern))
         return compiled
 
-    def _find_trigger(self, normalized: str) -> str | None:
-        best: tuple[tuple[int, int], str] | None = None
+    def _find_trigger_match(
+        self,
+        normalized: str,
+    ) -> tuple[str, re.Match[str]] | None:
+        best: tuple[tuple[int, int], str, re.Match[str]] | None = None
         for phrase, pattern in self._trigger_patterns:
             match = pattern.search(normalized)
             if match is None:
                 continue
             key = (match.start(), -len(phrase))
             if best is None or key < best[0]:
-                best = (key, phrase)
-        return best[1] if best is not None else None
+                best = (key, phrase, match)
+        if best is None:
+            return None
+        return best[1], best[2]
+
+    def _find_trigger(self, normalized: str) -> str | None:
+        found = self._find_trigger_match(normalized)
+        return found[0] if found is not None else None
 
     def extract_request(self, text: str) -> DigestRequest | None:
         if not self._config.enabled:
@@ -206,7 +222,96 @@ class DigestService:
 
         return None
 
-    def parse_period(self, normalized: str) -> DigestPeriod | None:
+    @staticmethod
+    def _remove_spans(text: str, spans: list[tuple[int, int]]) -> str:
+        if not spans:
+            return text
+        parts: list[str] = []
+        last = 0
+        for start, end in sorted(spans):
+            if end <= last:
+                continue
+            start = max(start, last)
+            parts.append(text[last:start])
+            last = end
+        parts.append(text[last:])
+        return "".join(parts)
+
+    @staticmethod
+    def _clean_remainder(text: str) -> str:
+        cleaned = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+        return " ".join(cleaned.split())
+
+    def _classify_strength(self, text: str, request: DigestRequest) -> Literal["strong", "weak"]:
+        if request.count is not None or request.count_error:
+            return "strong"
+        if request.trigger is None:
+            return "strong"
+
+        normalized = self._normalize(text)
+        trigger_info = self._find_trigger_match(normalized)
+        if trigger_info is None:
+            return "strong"
+
+        phrase, trigger_match = trigger_info
+        if len(phrase.split()) >= 2:
+            return "strong"
+
+        spans = [(trigger_match.start(), trigger_match.end())]
+        if request.period is not None:
+            period_info = self._match_period(normalized)
+            if period_info is not None:
+                spans.append((period_info[1].start(), period_info[1].end()))
+                remainder = self._remove_spans(normalized, spans)
+                strong_words = {"дайджест", "дайджеста", "саммари"}
+                if (
+                    not self._clean_remainder(remainder)
+                    and phrase.casefold().replace("ё", "е") in strong_words
+                ):
+                    return "strong"
+                return "weak"
+
+        remainder = self._remove_spans(normalized, spans)
+        if not self._clean_remainder(remainder):
+            return "strong"
+        return "weak"
+
+    def classify(self, text: str) -> DigestMatch | None:
+        request = self.extract_request(text)
+        if request is None:
+            return None
+        return DigestMatch(
+            request=request,
+            strength=self._classify_strength(text, request),
+        )
+
+    def request_from_intent(
+        self,
+        *,
+        intent: str,
+        count: int | None = None,
+        period_kind: str | None = None,
+        period_hours: int | None = None,
+    ) -> DigestRequest | None:
+        if intent == "digest_auto":
+            return DigestRequest(trigger="intent_router")
+        if intent == "digest_count":
+            if count is None or count <= 0:
+                return None
+            return DigestRequest(trigger="intent_router", count=count)
+        if intent == "digest_period":
+            if period_kind is None and period_hours:
+                period_kind = "hour" if period_hours == 1 else "hours"
+            period = self.make_period(period_kind, period_hours)
+            if period is None:
+                return None
+            return DigestRequest(trigger="intent_router", period=period)
+        return None
+
+    def _match_period(
+        self,
+        normalized: str,
+    ) -> tuple[DigestPeriod, re.Match[str]] | None:
         now = self._now()
         for item in self._period_patterns:
             match = item.regex.search(normalized)
@@ -216,18 +321,24 @@ class DigestService:
             label = re.sub(r"^за\s+", "", match.group(0).strip(), flags=re.IGNORECASE)
             if item.config.kind == "today":
                 start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-                return DigestPeriod(
-                    start_ts=start.timestamp(),
-                    end_ts=now.timestamp(),
-                    label=label or "сегодня",
+                return (
+                    DigestPeriod(
+                        start_ts=start.timestamp(),
+                        end_ts=now.timestamp(),
+                        label=label or "сегодня",
+                    ),
+                    match,
                 )
             if item.config.kind == "yesterday":
                 today = now.replace(hour=0, minute=0, second=0, microsecond=0)
                 start = today - timedelta(days=1)
-                return DigestPeriod(
-                    start_ts=start.timestamp(),
-                    end_ts=today.timestamp(),
-                    label=label or "вчера",
+                return (
+                    DigestPeriod(
+                        start_ts=start.timestamp(),
+                        end_ts=today.timestamp(),
+                        label=label or "вчера",
+                    ),
+                    match,
                 )
 
             hours = item.config.hours
@@ -239,12 +350,60 @@ class DigestService:
             if not hours or hours <= 0:
                 continue
             start = now - timedelta(hours=hours)
+            return (
+                DigestPeriod(
+                    start_ts=start.timestamp(),
+                    end_ts=now.timestamp(),
+                    label=label or f"{hours} {plural_hours(hours)}",
+                ),
+                match,
+            )
+        return None
+
+    def parse_period(self, normalized: str) -> DigestPeriod | None:
+        found = self._match_period(normalized)
+        return found[0] if found is not None else None
+
+    def make_period(
+        self,
+        kind: str | None,
+        hours: int | None = None,
+    ) -> DigestPeriod | None:
+        """Строит период по слоту LLM-роутера."""
+
+        now = self._now()
+        if kind == "today":
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             return DigestPeriod(
                 start_ts=start.timestamp(),
                 end_ts=now.timestamp(),
-                label=label or f"{hours} {plural_hours(hours)}",
+                label="сегодня",
             )
-        return None
+        if kind == "yesterday":
+            today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            start = today - timedelta(days=1)
+            return DigestPeriod(
+                start_ts=start.timestamp(),
+                end_ts=today.timestamp(),
+                label="вчера",
+            )
+        label = ""
+        if kind == "week":
+            hours = 168
+            label = "неделю"
+        elif kind == "hour":
+            hours = 1
+            label = "час"
+        elif kind != "hours":
+            return None
+        if hours is None or hours <= 0:
+            return None
+        start = now - timedelta(hours=hours)
+        return DigestPeriod(
+            start_ts=start.timestamp(),
+            end_ts=now.timestamp(),
+            label=label or f"{hours} {plural_hours(hours)}",
+        )
 
     async def build(
         self,

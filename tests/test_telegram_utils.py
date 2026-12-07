@@ -9,6 +9,7 @@ from src.utils.telegram import (
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
+    is_help_request,
     message_has_media,
     message_text,
     replied_text,
@@ -81,8 +82,25 @@ def test_command_and_detailed_detection() -> None:
     assert is_detailed_request("Расскажи подробнее")
     assert is_detailed_request("нужно детально")
     assert is_detailed_request("разверни мысль")
+    assert is_detailed_request("разжуй")
+    assert is_detailed_request("объясни по шагам")
     assert not is_detailed_request("неподробный текст")
     assert not is_detailed_request("обычный вопрос")
+
+
+def test_help_detection() -> None:
+    assert is_help_request("Что ты умеешь?")
+    assert is_help_request("что умеешь")
+    assert is_help_request("какие команды?")
+    assert is_help_request("какие есть команды")
+    assert is_help_request("помощь")
+    assert is_help_request("хелп")
+    assert is_help_request("как пользоваться?")
+    assert is_help_request("что ты можешь")
+    assert is_help_request("помощь по боту")
+    assert not is_help_request("помоги с задачкой")
+    assert not is_help_request("нужна помощь с кодом")
+    assert not is_help_request("обычный вопрос")
 
 
 def test_message_and_replied_text() -> None:
