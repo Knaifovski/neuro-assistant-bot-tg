@@ -510,7 +510,7 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 
 Если меняете `health.port`, обновите URL в `healthcheck` в `docker-compose.yml`.
 
-Почему решения приняты именно так — в [docs/DECISIONS.md](docs/DECISIONS.md)
+Почему решения приняты именно так — в [docs/decisions.md](docs/decisions.md)
 (журнал решений: контекст, дайджест, роутер, музыка, история чата). Значимые изменения
 поведения, конфига, схемы БД и роутинга фиксируются там же.
 
@@ -596,6 +596,8 @@ src/
     ├── text.py          # sentence-aware обрезка и русские склонения
     └── texts.py
 ```
+
+Карта потоков и рецептов изменений — в [docs/architecture.md](docs/architecture.md).
 
 ## Ограничения и нюансы
 

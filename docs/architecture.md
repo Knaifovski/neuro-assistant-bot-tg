@@ -1,0 +1,111 @@
+# Архитектура
+
+Карта потоков и точек изменения. Пользовательская документация — `README.md`,
+причины решений — `docs/decisions.md`.
+
+## 1. Точка входа
+
+`src/main.py`:
+
+- загружает `.env` (`EnvSettings`) и `config.yaml` (`load_config`);
+- настраивает логирование и runtime-каталоги;
+- создаёт сервисы и передаёт их в `dispatcher.workflow_data`;
+- регистрирует middleware и роутеры;
+- запускает health server и фоновые циклы;
+- запускает polling.
+
+Новый сервис: файл в `src/services/`, создание в `main.py`, ключ в `workflow_data`,
+параметр в handler.
+
+## 2. Поток сообщения
+
+`src/handlers/message.py::handle_message`:
+
+1. игнор ботов и команд, проверка адресации;
+2. стикер → `_handle_sticker`;
+3. неподдерживаемое медиа → отказ;
+4. strong digest;
+5. явная ссылка → media/web;
+6. guard;
+7. weak digest → `IntentRouter`;
+8. явная музыка;
+9. prefilter → router;
+10. help;
+11. обычный LLM.
+
+Порядок важен и зафиксирован D-006. Менять его — только осознанно и с тестами.
+
+## 3. Слои
+
+- `handlers` — Telegram I/O и выбор сценария.
+- `services` — бизнес-логика.
+- `middlewares` — доступ, сохранение контекста, rate limit.
+- `utils` — общие функции, тексты, логирование.
+- `database` — SQLite, история, TTL/pinned, detailed_requests.
+
+Поток: handler → service → database / внешний API → handler отвечает пользователю.
+
+## 4. Конфиг и данные
+
+- `.env` → `EnvSettings` в `src/config.py`.
+- `config.yaml` → pydantic-модели; у конфиг-моделей `extra="forbid"`.
+- Новый ключ YAML без поля в модели ломает запуск.
+- Новый env-параметр: `EnvSettings` + `.env.example` + README.
+- SQLite: `data/bot.db`, `src/services/database.py`.
+- Очистка и удаление: фоновые циклы в `src/main.py`.
+
+## 5. Рецепты изменений
+
+### Новая команда
+
+1. Handler в `src/handlers/commands.py`.
+2. Пункт меню в `set_my_commands` в `src/main.py`.
+3. Текст в `src/utils/texts.py`.
+4. Тест в `tests/test_handlers.py`.
+5. Запись в `docs/decisions.md`, если меняется поведение.
+
+### Новый ключ `config.yaml`
+
+1. Поле в `src/config.py`.
+2. Пример в `config.example.yaml`.
+3. Раздел README «Миграция config.yaml».
+4. `tests/test_config.py`.
+5. Решение, если меняется дефолт или поведение.
+
+### Новая env-переменная
+
+1. Поле в `EnvSettings`.
+2. `.env.example`.
+3. README.
+4. Использование в `main.py` или сервисе.
+
+### Новый триггер или правило роутинга
+
+1. Deterministic-триггер — `src/services/digest.py`, музыка — `src/services/music.py`.
+2. Неоднозначные фразы — `src/services/intent.py`.
+3. Порядок — `handle_message`.
+4. Тесты `test_digest.py`, `test_intent.py`, `test_handlers.py`.
+5. Связанные решения: D-002, D-004, D-006.
+
+### Новый сервис
+
+1. Файл в `src/services/`.
+2. Создание в `src/main.py`.
+3. Ключ в `dispatcher.workflow_data`.
+4. Параметр в handler.
+5. Тест.
+6. Обновить `AGENTS.md` и этот файл.
+
+### Новая зависимость
+
+1. `requirements.txt` или `requirements-dev.txt`.
+2. `Dockerfile` при необходимости.
+3. README, если меняется установка.
+4. Решение, если выбор архитектурный.
+
+## 6. Связанные решения
+
+- Контекст и история: D-001, D-007, D-008.
+- Дайджест и роутер: D-002, D-004.
+- Музыка: D-005, D-009.
+- Ссылки и приоритеты: D-006.
