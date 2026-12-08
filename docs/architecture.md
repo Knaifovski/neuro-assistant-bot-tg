@@ -22,8 +22,8 @@
 `src/handlers/message.py::handle_message`:
 
 1. игнор ботов и команд, проверка адресации;
-2. стикер → `_handle_sticker`;
-3. неподдерживаемое медиа → отказ;
+2. стикер/GIF → `_handle_vision_media`;
+3. неподдерживаемое медиа (видео, кружок) → отказ;
 4. strong digest;
 5. явная ссылка → media/web;
 6. guard;

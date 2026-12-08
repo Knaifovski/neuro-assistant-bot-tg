@@ -20,6 +20,10 @@ def test_load_example_config() -> None:
     assert config.media.max_file_size_bytes == config.media.max_file_size_mb * 1024 * 1024
     assert config.vision.model
     assert config.vision.max_file_size_bytes == config.vision.max_file_size_kb * 1024
+    assert (
+        config.vision.max_frame_source_bytes
+        == config.vision.max_frame_source_kb * 1024
+    )
     assert config.web.enabled
     assert config.music.enabled
     assert config.music.trigger_phrases

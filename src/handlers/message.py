@@ -15,6 +15,7 @@ from src.handlers.callback import detail_keyboard
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestError, DigestRequest, DigestService
+from src.services.frames import extract_first_frame
 from src.services.intent import IntentDecision, IntentRouter
 from src.services.llm import LLMService
 from src.services.media import DownloadedMedia, MediaService, is_supported_url
@@ -28,12 +29,14 @@ from src.services.music import (
     MusicTimeout,
     MusicTooLarge,
 )
-from src.services.vision import VisionService
+from src.services.vision import VisionService, detect_image_mime
 from src.services.web import WebPage, WebService, extract_first_url
 from src.utils.errors import AppError, MediaTooLargeError, VisionError, fallback_message
 from src.utils.telegram import (
     BotIdentity,
+    VisionMedia,
     chat_action,
+    detect_vision_media,
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
@@ -54,14 +57,13 @@ from src.utils.texts import (
     MUSIC_DOWNLOADING_TEMPLATE,
     MUSIC_EMPTY_QUERY_TEMPLATE,
     MUSIC_SEARCHING_TEXT,
-    STICKER_ANIMATED_NO_EMOJI_TEXT,
-    STICKER_DEFAULT_PROMPT,
-    STICKER_DOWNLOAD_FAILED_TEXT,
-    STICKER_EMOJI_CONTEXT_TEMPLATE,
-    STICKER_IMAGE_CONTEXT_TEMPLATE,
-    STICKER_VIDEO_NO_EMOJI_TEXT,
-    STICKER_VISION_FAILED_TEXT,
     UNSUPPORTED_MEDIA_TEXT,
+    VISION_EMOJI_CONTEXT_TEMPLATE,
+    VISION_GIF_DEFAULT_PROMPT,
+    VISION_MEDIA_CONTEXT_TEMPLATE,
+    VISION_MEDIA_DEFAULT_PROMPT,
+    VISION_MEDIA_DOWNLOAD_FAILED_TEXT,
+    VISION_MEDIA_FAILED_TEXT,
 )
 
 logger = logging.getLogger(__name__)
@@ -151,11 +153,18 @@ def _strip_self_mention(
     return cleaned or fallback
 
 
-def _sticker_prompt_text(message: Message, identity: BotIdentity | None) -> str:
+def _vision_media_prompt_text(
+    message: Message,
+    identity: BotIdentity | None,
+    media: VisionMedia,
+) -> str:
+    default_prompt = (
+        VISION_GIF_DEFAULT_PROMPT if media.is_gif else VISION_MEDIA_DEFAULT_PROMPT
+    )
     caption = (message.caption or "").strip()
     if not caption:
-        return STICKER_DEFAULT_PROMPT
-    return _strip_self_mention(caption, identity, fallback=STICKER_DEFAULT_PROMPT)
+        return default_prompt
+    return _strip_self_mention(caption, identity, fallback=default_prompt)
 
 
 def _format_web_context(page: WebPage) -> str:
@@ -421,42 +430,112 @@ async def _handle_music(
             await _edit_or_reply(status, message, fallback_message(exc))
 
 
-async def _handle_sticker(
+async def _download_media_bytes(
+    message: Message,
+    file_id: str,
+    *,
+    timeout_seconds: float,
+) -> bytes:
+    buffer = BytesIO()
+    await message.bot.download(
+        file_id,
+        destination=buffer,
+        timeout=timeout_seconds,
+    )
+    return buffer.getvalue()
+
+
+async def _load_vision_image(
     message: Message,
     *,
-    vision_service: VisionService,
+    media: VisionMedia,
+    app_config: AppConfig,
+) -> tuple[bytes, str, str]:
+    """Возвращает (картинка, mime, источник): static/thumbnail/frame."""
+
+    vision_config = app_config.vision
+
+    if media.is_static:
+        if media.file_size and media.file_size > vision_config.max_file_size_bytes:
+            logger.warning(
+                "vision_media_too_large",
+                extra={"chat_id": message.chat.id, "size_bytes": media.file_size},
+            )
+            raise VisionError("медиа больше лимита Vision")
+        image = await _download_media_bytes(
+            message,
+            media.file_id,
+            timeout_seconds=vision_config.download_timeout_seconds,
+        )
+        if not image:
+            raise VisionError("пустой файл изображения")
+        return image, detect_image_mime(image), "static"
+
+    if media.thumbnail_id:
+        if (
+            media.thumbnail_size
+            and media.thumbnail_size > vision_config.max_file_size_bytes
+        ):
+            logger.warning(
+                "vision_media_thumbnail_too_large",
+                extra={"chat_id": message.chat.id, "size_bytes": media.thumbnail_size},
+            )
+            raise VisionError("превью больше лимита Vision")
+        image = await _download_media_bytes(
+            message,
+            media.thumbnail_id,
+            timeout_seconds=vision_config.download_timeout_seconds,
+        )
+        if not image:
+            raise VisionError("пустое превью")
+        return image, detect_image_mime(image), "thumbnail"
+
+    if not media.can_extract_frame:
+        raise VisionError("для этого медиа нет статичного кадра")
+
+    if media.file_size and media.file_size > vision_config.max_frame_source_bytes:
+        logger.warning(
+            "vision_media_frame_source_too_large",
+            extra={"chat_id": message.chat.id, "size_bytes": media.file_size},
+        )
+        raise VisionError("исходник больше лимита для кадра")
+
+    source = await _download_media_bytes(
+        message,
+        media.file_id,
+        timeout_seconds=vision_config.download_timeout_seconds,
+    )
+    if not source:
+        raise VisionError("пустой исходник")
+    frame = await extract_first_frame(
+        source,
+        temp_dir=app_config.media.temp_dir,
+        timeout_seconds=vision_config.frame_timeout_seconds,
+    )
+    return frame, "image/png", "frame"
+
+
+async def _vision_media_fallback(
+    message: Message,
+    *,
+    media: VisionMedia,
+    prompt_text: str,
     context_service: ContextService,
     llm_service: LLMService,
     db: Database,
     app_config: AppConfig,
-    bot_identity: BotIdentity | None = None,
+    bot_identity: BotIdentity | None,
+    reason: str,
 ) -> None:
-    sticker = message.sticker
-    if sticker is None:
-        return
-
-    emoji = (sticker.emoji or "").strip()
-    prompt_text = _sticker_prompt_text(message, bot_identity)
-
-    if sticker.is_animated or sticker.is_video:
-        if not emoji:
-            fallback = (
-                STICKER_VIDEO_NO_EMOJI_TEXT
-                if sticker.is_video
-                else STICKER_ANIMATED_NO_EMOJI_TEXT
-            )
-            logger.info(
-                "sticker_animated_without_emoji",
-                extra={
-                    "chat_id": message.chat.id,
-                    "is_animated": sticker.is_animated,
-                    "is_video": sticker.is_video,
-                },
-            )
-            await _safe_reply(message, fallback)
-            return
-
-        kind = "видео-стикер" if sticker.is_video else "анимированный стикер"
+    if media.emoji and not media.is_static:
+        logger.info(
+            "vision_media_emoji_fallback",
+            extra={
+                "chat_id": message.chat.id,
+                "kind": media.kind,
+                "reason": reason,
+            },
+        )
         await _handle_llm(
             message,
             text=prompt_text,
@@ -464,84 +543,158 @@ async def _handle_sticker(
             llm_service=llm_service,
             db=db,
             app_config=app_config,
-            extra_context=STICKER_EMOJI_CONTEXT_TEMPLATE.format(
-                kind=kind,
-                emoji=emoji,
+            extra_context=VISION_EMOJI_CONTEXT_TEMPLATE.format(
+                kind=media.kind_accusative,
+                emoji=media.emoji,
             ),
             bot_identity=bot_identity,
         )
-        logger.info(
-            "sticker_emoji_used",
-            extra={
-                "chat_id": message.chat.id,
-                "is_animated": sticker.is_animated,
-                "is_video": sticker.is_video,
-                "emoji": emoji,
-            },
-        )
         return
+
+    logger.info(
+        "vision_media_failed",
+        extra={
+            "chat_id": message.chat.id,
+            "kind": media.kind,
+            "reason": reason,
+        },
+    )
+    await _safe_reply(message, VISION_MEDIA_FAILED_TEXT)
+
+
+async def _handle_vision_media(
+    message: Message,
+    *,
+    media: VisionMedia,
+    vision_service: VisionService,
+    context_service: ContextService,
+    llm_service: LLMService,
+    db: Database,
+    app_config: AppConfig,
+    bot_identity: BotIdentity | None = None,
+) -> None:
+    prompt_text = _vision_media_prompt_text(message, bot_identity, media)
 
     if not app_config.vision.enabled:
-        logger.info("sticker_vision_disabled", extra={"chat_id": message.chat.id})
-        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
-        return
-
-    if sticker.file_size and sticker.file_size > app_config.vision.max_file_size_bytes:
-        logger.warning(
-            "sticker_too_large",
-            extra={"chat_id": message.chat.id, "size_bytes": sticker.file_size},
+        logger.info(
+            "vision_media_disabled",
+            extra={"chat_id": message.chat.id, "kind": media.kind},
         )
-        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        await _vision_media_fallback(
+            message,
+            media=media,
+            prompt_text=prompt_text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            bot_identity=bot_identity,
+            reason="vision_disabled",
+        )
         return
 
     try:
-        buffer = BytesIO()
-        await message.bot.download(
-            sticker.file_id,
-            destination=buffer,
-            timeout=app_config.vision.download_timeout_seconds,
+        image, mime_type, source_kind = await _load_vision_image(
+            message,
+            media=media,
+            app_config=app_config,
         )
-        image = buffer.getvalue()
+    except VisionError as exc:
+        logger.warning(
+            "vision_media_source_failed",
+            extra={
+                "chat_id": message.chat.id,
+                "kind": media.kind,
+                "reason": exc.user_reason,
+            },
+        )
+        await _vision_media_fallback(
+            message,
+            media=media,
+            prompt_text=prompt_text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            bot_identity=bot_identity,
+            reason=exc.user_reason,
+        )
+        return
     except Exception:
         logger.warning(
-            "sticker_download_failed",
-            extra={"chat_id": message.chat.id},
+            "vision_media_download_failed",
+            extra={"chat_id": message.chat.id, "kind": media.kind},
             exc_info=True,
         )
-        await _safe_reply(message, STICKER_DOWNLOAD_FAILED_TEXT)
+        await _safe_reply(message, VISION_MEDIA_DOWNLOAD_FAILED_TEXT)
         return
 
-    if not image:
-        logger.warning("sticker_download_empty", extra={"chat_id": message.chat.id})
-        await _safe_reply(message, STICKER_DOWNLOAD_FAILED_TEXT)
-        return
     if len(image) > app_config.vision.max_file_size_bytes:
         logger.warning(
-            "sticker_downloaded_too_large",
+            "vision_media_downloaded_too_large",
             extra={"chat_id": message.chat.id, "size_bytes": len(image)},
         )
-        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        await _vision_media_fallback(
+            message,
+            media=media,
+            prompt_text=prompt_text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            bot_identity=bot_identity,
+            reason="image_too_large",
+        )
         return
 
     try:
         async with typing_indicator(message.bot, message.chat.id):
-            description = await vision_service.describe(image, mime_type="image/webp")
+            description = await vision_service.describe(image, mime_type=mime_type)
     except VisionError as exc:
         logger.warning(
-            "sticker_vision_failed",
-            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+            "vision_media_vision_failed",
+            extra={
+                "chat_id": message.chat.id,
+                "kind": media.kind,
+                "reason": exc.user_reason,
+            },
         )
-        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        await _vision_media_fallback(
+            message,
+            media=media,
+            prompt_text=prompt_text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            bot_identity=bot_identity,
+            reason=exc.user_reason,
+        )
         return
     except Exception:
-        logger.exception("sticker_vision_unexpected_error", extra={"chat_id": message.chat.id})
-        await _safe_reply(message, STICKER_VISION_FAILED_TEXT)
+        logger.exception(
+            "vision_media_unexpected_error",
+            extra={"chat_id": message.chat.id, "kind": media.kind},
+        )
+        await _vision_media_fallback(
+            message,
+            media=media,
+            prompt_text=prompt_text,
+            context_service=context_service,
+            llm_service=llm_service,
+            db=db,
+            app_config=app_config,
+            bot_identity=bot_identity,
+            reason="unexpected_error",
+        )
         return
 
     logger.info(
-        "sticker_vision_ok",
+        "vision_media_ok",
         extra={
             "chat_id": message.chat.id,
+            "kind": media.kind,
+            "source": source_kind,
             "image_bytes": len(image),
             "description_chars": len(description),
         },
@@ -553,7 +706,10 @@ async def _handle_sticker(
         llm_service=llm_service,
         db=db,
         app_config=app_config,
-        extra_context=STICKER_IMAGE_CONTEXT_TEMPLATE.format(description=description),
+        extra_context=VISION_MEDIA_CONTEXT_TEMPLATE.format(
+            kind=media.kind_accusative,
+            description=description,
+        ),
         bot_identity=bot_identity,
     )
 
@@ -838,17 +994,18 @@ async def handle_message(
         return
 
     text = message_text(message)
-    sticker = message.sticker
+    vision_media = detect_vision_media(message)
     unsupported_media = unsupported_media_kind(message)
-    if not text and sticker is None and unsupported_media is None:
+    if not text and vision_media is None and unsupported_media is None:
         return
 
     if not is_addressed_to_bot(message, bot_identity):
         return
 
-    if sticker is not None:
-        await _handle_sticker(
+    if vision_media is not None:
+        await _handle_vision_media(
             message,
+            media=vision_media,
             vision_service=vision_service,
             context_service=context_service,
             llm_service=llm_service,

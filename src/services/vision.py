@@ -14,8 +14,22 @@ from src.utils.text import truncate_text
 logger = logging.getLogger(__name__)
 
 
+def detect_image_mime(image: bytes, default: str = "image/webp") -> str:
+    """Определяет формат изображения по сигнатуре файла."""
+
+    if image.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image.startswith(b"GIF87a") or image.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(image) >= 12 and image[:4] == b"RIFF" and image[8:12] == b"WEBP":
+        return "image/webp"
+    return default
+
+
 class VisionService:
-    """Клиент DeepSeek Vision для описания статических изображений."""
+    """Клиент DeepSeek Vision для описания изображений."""
 
     def __init__(
         self,
@@ -59,6 +73,7 @@ class VisionService:
         normalized_mime = (mime_type or "image/webp").strip().lower()
         if not normalized_mime.startswith("image/"):
             normalized_mime = "image/webp"
+        normalized_mime = detect_image_mime(image, normalized_mime)
         encoded = base64.b64encode(image).decode("ascii")
         payload: dict[str, Any] = {
             "model": self._config.model,
@@ -80,6 +95,9 @@ class VisionService:
             "temperature": 0.1,
             "max_tokens": self._config.max_output_tokens,
             "stream": False,
+            # deepseek-flash включает reasoning по умолчанию. Для короткого описания
+            # картинки он только съедает max_tokens и иногда оставляет content пустым.
+            "thinking": {"type": "disabled"},
         }
 
         try:
@@ -118,11 +136,16 @@ class VisionService:
 
         try:
             content = data["choices"][0]["message"]["content"]
+            finish_reason = data["choices"][0].get("finish_reason")
         except (KeyError, IndexError, TypeError) as exc:
             logger.warning("vision_invalid_response", extra={"body": str(data)[:500]})
             raise VisionError("некорректный ответ Vision") from exc
 
         if not isinstance(content, str) or not content.strip():
+            logger.warning(
+                "vision_empty_response",
+                extra={"finish_reason": finish_reason, "body": str(data)[:500]},
+            )
             raise VisionError("Vision вернул пустой ответ")
 
         description = truncate_text(content.strip(), self._config.max_description_chars)

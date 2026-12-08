@@ -10,7 +10,7 @@ from src.config import load_config
 from src.handlers.message import (
     _handle_llm,
     _handle_media,
-    _handle_sticker,
+    _handle_vision_media,
     _handle_web,
     handle_message,
 )
@@ -23,13 +23,13 @@ from src.services.music import MusicService
 from src.services.summaries import BotSummaryService
 from src.services.web import WebPage
 from src.utils.errors import VisionError
-from src.utils.telegram import BotIdentity
+from src.utils.telegram import BotIdentity, detect_vision_media
 from src.utils.texts import (
     DETAIL_CALLBACK_PREFIX,
     HELP_TEXT,
-    STICKER_DOWNLOAD_FAILED_TEXT,
-    STICKER_VISION_FAILED_TEXT,
     UNSUPPORTED_MEDIA_TEXT,
+    VISION_MEDIA_DOWNLOAD_FAILED_TEXT,
+    VISION_MEDIA_FAILED_TEXT,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +40,7 @@ class FakeBot:
         self.actions: list[tuple[int, str]] = []
         self.downloads: list[tuple[str, int | None]] = []
         self.download_error: Exception | None = None
+        self.download_data: dict[str, bytes] = {}
 
     async def send_chat_action(self, chat_id: int, action: str) -> None:
         self.actions.append((chat_id, action))
@@ -48,7 +49,10 @@ class FakeBot:
         self.downloads.append((file_id, timeout))
         if self.download_error is not None:
             raise self.download_error
-        data = b"RIFF\x00\x00\x00\x00WEBPsticker"
+        data = self.download_data.get(
+            file_id,
+            b"RIFF\x00\x00\x00\x00WEBPsticker",
+        )
         if destination is None:
             return BytesIO(data)
         destination.write(data)
@@ -141,13 +145,79 @@ def make_sticker(
     is_animated: bool = False,
     is_video: bool = False,
     file_size: int | None = 128,
+    thumbnail_id: str | None = None,
+    thumbnail_size: int | None = 64,
 ) -> SimpleNamespace:
+    thumbnail = (
+        SimpleNamespace(file_id=thumbnail_id, file_size=thumbnail_size)
+        if thumbnail_id
+        else None
+    )
     return SimpleNamespace(
         file_id="sticker-file-id",
         emoji=emoji,
         is_animated=is_animated,
         is_video=is_video,
         file_size=file_size,
+        thumbnail=thumbnail,
+    )
+
+
+def make_animation(
+    *,
+    file_size: int | None = 1024,
+    thumbnail_id: str | None = "gif-thumb",
+) -> SimpleNamespace:
+    thumbnail = (
+        SimpleNamespace(file_id=thumbnail_id, file_size=64)
+        if thumbnail_id
+        else None
+    )
+    return SimpleNamespace(
+        file_id="animation-file-id",
+        file_size=file_size,
+        thumbnail=thumbnail,
+    )
+
+
+def make_gif_document(
+    *,
+    file_size: int | None = 2048,
+    thumbnail_id: str | None = "gif-doc-thumb",
+) -> SimpleNamespace:
+    thumbnail = (
+        SimpleNamespace(file_id=thumbnail_id, file_size=64)
+        if thumbnail_id
+        else None
+    )
+    return SimpleNamespace(
+        file_id="gif-document-file-id",
+        file_size=file_size,
+        mime_type="image/gif",
+        thumbnail=thumbnail,
+    )
+
+
+async def run_vision_media(
+    message,
+    *,
+    config,
+    context: ContextService,
+    llm: FakeLLM,
+    vision: FakeVision,
+    database: Database,
+) -> None:
+    media = detect_vision_media(message)
+    assert media is not None
+    await _handle_vision_media(
+        message,
+        media=media,
+        vision_service=vision,  # type: ignore[arg-type]
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
     )
 
 
@@ -479,14 +549,13 @@ async def test_static_sticker_uses_vision_and_llm(database: Database) -> None:
     message = FakeMessage("")
     message.sticker = make_sticker()
 
-    await _handle_sticker(
+    await run_vision_media(
         message,
-        vision_service=vision,  # type: ignore[arg-type]
-        context_service=context,
-        llm_service=llm,  # type: ignore[arg-type]
-        db=database,
-        app_config=config,
-        bot_identity=BotIdentity(id=1, username="TestBot"),
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
     )
 
     assert message.bot.downloads == [
@@ -502,17 +571,103 @@ async def test_static_sticker_uses_vision_and_llm(database: Database) -> None:
 
 
 @pytest.mark.parametrize(
-    ("is_animated", "is_video", "expected_kind"),
+    ("is_animated", "expected_kind"),
     [
-        (True, False, "анимированный стикер"),
-        (False, True, "видео-стикер"),
+        (True, "анимированный стикер"),
+        (False, "видео-стикер"),
     ],
 )
-async def test_animated_and_video_stickers_use_emoji(
+async def test_non_static_stickers_use_thumbnail(
     database: Database,
     is_animated: bool,
-    is_video: bool,
     expected_kind: str,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На кадре кот в шапке.")
+    message = FakeMessage("")
+    message.sticker = make_sticker(
+        emoji="😂",
+        is_animated=is_animated,
+        is_video=not is_animated,
+        thumbnail_id="sticker-thumb",
+    )
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("sticker-thumb", config.vision.download_timeout_seconds)
+    ]
+    assert len(vision.calls) == 1
+    assert vision.calls[0][1] == "image/webp"
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert expected_kind in prompt
+    assert "кот в шапке" in prompt
+    assert "😂" not in prompt
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_animation_uses_thumbnail(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На кадре танцующий кот.")
+    message = FakeMessage("")
+    message.animation = make_animation()
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("gif-thumb", config.vision.download_timeout_seconds)
+    ]
+    assert len(vision.calls) == 1
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "гифку" in prompt
+    assert "танцующий кот" in prompt
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_gif_document_uses_thumbnail(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На кадре гифка с котом.")
+    message = FakeMessage("")
+    message.document = make_gif_document()
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("gif-doc-thumb", config.vision.download_timeout_seconds)
+    ]
+    assert vision.calls
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_animated_sticker_without_preview_uses_emoji_fallback(
+    database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     context = ContextService(database, config.llm, config.context)
@@ -521,51 +676,123 @@ async def test_animated_and_video_stickers_use_emoji(
     message = FakeMessage("")
     message.sticker = make_sticker(
         emoji="😂",
-        is_animated=is_animated,
-        is_video=is_video,
+        is_animated=True,
+        thumbnail_id=None,
     )
 
-    await _handle_sticker(
+    await run_vision_media(
         message,
-        vision_service=vision,  # type: ignore[arg-type]
-        context_service=context,
-        llm_service=llm,  # type: ignore[arg-type]
-        db=database,
-        app_config=config,
-        bot_identity=BotIdentity(id=1, username="TestBot"),
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
     )
 
     assert message.bot.downloads == []
     assert vision.calls == []
     assert llm.calls
     prompt = llm.calls[-1][0][-1]["content"]
-    assert expected_kind in prompt
+    assert "анимированный стикер" in prompt
     assert "😂" in prompt
     assert "Отреагируй на стикер" in prompt
     assert message.replies[0].text == "Короткий ответ"
 
 
-async def test_animated_sticker_without_emoji_gets_fallback(database: Database) -> None:
+async def test_animated_sticker_without_preview_or_emoji_gets_fallback(
+    database: Database,
+) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
     vision = FakeVision()
     message = FakeMessage("")
-    message.sticker = make_sticker(emoji=None, is_animated=True)
+    message.sticker = make_sticker(
+        emoji=None,
+        is_animated=True,
+        thumbnail_id=None,
+    )
 
-    await _handle_sticker(
+    await run_vision_media(
         message,
-        vision_service=vision,  # type: ignore[arg-type]
-        context_service=context,
-        llm_service=llm,  # type: ignore[arg-type]
-        db=database,
-        app_config=config,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
     )
 
     assert message.bot.downloads == []
     assert vision.calls == []
     assert llm.calls == []
-    assert "не могу его разобрать" in message.replies[0].text
+    assert message.replies[0].text == VISION_MEDIA_FAILED_TEXT
+
+
+async def test_video_sticker_without_preview_uses_first_frame(
+    database: Database,
+    monkeypatch,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На кадре видео-стикер.")
+    message = FakeMessage("")
+    message.sticker = make_sticker(is_video=True, thumbnail_id=None)
+    seen: dict[str, object] = {}
+
+    async def fake_extract(data, *, temp_dir, timeout_seconds):
+        seen["data"] = data
+        return b"\x89PNG\r\n\x1a\nframe"
+
+    monkeypatch.setattr("src.handlers.message.extract_first_frame", fake_extract)
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("sticker-file-id", config.vision.download_timeout_seconds)
+    ]
+    assert seen["data"] == b"RIFF\x00\x00\x00\x00WEBPsticker"
+    assert vision.calls[0][1] == "image/png"
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_animation_without_preview_uses_first_frame(
+    database: Database,
+    monkeypatch,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На кадре гифка.")
+    message = FakeMessage("")
+    message.animation = make_animation(thumbnail_id=None)
+
+    async def fake_extract(data, *, temp_dir, timeout_seconds):
+        return b"\x89PNG\r\n\x1a\nframe"
+
+    monkeypatch.setattr("src.handlers.message.extract_first_frame", fake_extract)
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("animation-file-id", config.vision.download_timeout_seconds)
+    ]
+    assert vision.calls[0][1] == "image/png"
+    assert message.replies[0].text == "Короткий ответ"
 
 
 async def test_sticker_download_error_gets_fallback(database: Database) -> None:
@@ -577,21 +804,21 @@ async def test_sticker_download_error_gets_fallback(database: Database) -> None:
     message.sticker = make_sticker()
     message.bot.download_error = RuntimeError("telegram unavailable")
 
-    await _handle_sticker(
+    await run_vision_media(
         message,
-        vision_service=vision,  # type: ignore[arg-type]
-        context_service=context,
-        llm_service=llm,  # type: ignore[arg-type]
-        db=database,
-        app_config=config,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
     )
 
-    assert message.replies[0].text == STICKER_DOWNLOAD_FAILED_TEXT
+    assert message.replies[0].text == VISION_MEDIA_DOWNLOAD_FAILED_TEXT
     assert vision.calls == []
     assert llm.calls == []
 
 
-async def test_sticker_vision_error_gets_fallback(database: Database) -> None:
+async def test_static_sticker_vision_error_gets_fallback(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
@@ -599,17 +826,76 @@ async def test_sticker_vision_error_gets_fallback(database: Database) -> None:
     message = FakeMessage("")
     message.sticker = make_sticker()
 
-    await _handle_sticker(
+    await run_vision_media(
         message,
-        vision_service=vision,  # type: ignore[arg-type]
-        context_service=context,
-        llm_service=llm,  # type: ignore[arg-type]
-        db=database,
-        app_config=config,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
     )
 
-    assert message.replies[0].text == STICKER_VISION_FAILED_TEXT
+    assert message.replies[0].text == VISION_MEDIA_FAILED_TEXT
     assert llm.calls == []
+
+
+async def test_animated_sticker_vision_error_uses_emoji_fallback(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision(error=VisionError("bad image"))
+    message = FakeMessage("")
+    message.sticker = make_sticker(
+        emoji="😂",
+        is_animated=True,
+        thumbnail_id="sticker-thumb",
+    )
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "😂" in prompt
+
+
+async def test_vision_disabled_uses_emoji_for_animated_sticker(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = config.model_copy(
+        update={"vision": config.vision.model_copy(update={"enabled": False})}
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision()
+    message = FakeMessage("")
+    message.sticker = make_sticker(
+        emoji="😂",
+        is_animated=True,
+        thumbnail_id="sticker-thumb",
+    )
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == []
+    assert vision.calls == []
+    assert "😂" in llm.calls[-1][0][-1]["content"]
 
 
 async def test_handle_message_processes_private_sticker_without_caption(
@@ -621,6 +907,31 @@ async def test_handle_message_processes_private_sticker_without_caption(
     vision = FakeVision()
     message = FakeMessage("")
     message.sticker = make_sticker()
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=vision,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert vision.calls
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_handle_message_processes_private_gif(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision()
+    message = FakeMessage("")
+    message.animation = make_animation()
 
     await handle_message(
         message,
@@ -1110,7 +1421,7 @@ async def test_llm_reply_includes_chat_history(database: Database) -> None:
     assert "привет" in user_content
 
 
-async def test_unsupported_media_with_mention_gets_fallback(database: Database) -> None:
+async def test_unsupported_video_with_mention_gets_fallback(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
@@ -1122,7 +1433,7 @@ async def test_unsupported_media_with_mention_gets_fallback(database: Database) 
         SimpleNamespace(type="mention", offset=0, length=len("@TestBot"))
     ]
     message.chat = SimpleNamespace(id=100, type="group")
-    message.animation = SimpleNamespace(file_id="gif-file-id")
+    message.video = SimpleNamespace(file_id="video-file-id")
 
     await handle_message(
         message,

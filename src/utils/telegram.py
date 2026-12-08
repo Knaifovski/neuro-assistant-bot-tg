@@ -41,6 +41,25 @@ class BotIdentity:
     first_name: str = ""
 
 
+@dataclass(frozen=True)
+class VisionMedia:
+    """Медиа, которое можно отправить в Vision."""
+
+    kind: str
+    file_id: str
+    file_size: int | None = None
+    thumbnail_id: str | None = None
+    thumbnail_size: int | None = None
+    emoji: str | None = None
+    is_static: bool = False
+    can_extract_frame: bool = False
+    is_gif: bool = False
+
+    @property
+    def kind_accusative(self) -> str:
+        return "гифку" if self.is_gif else self.kind
+
+
 def message_text(message: Message) -> str:
     return (message.text or message.caption or "").strip()
 
@@ -65,19 +84,101 @@ def message_has_media(message: Message) -> bool:
     )
 
 
-def unsupported_media_kind(message: Message) -> str | None:
-    """Возвращает тип медиа, которое бот не отправляет в Vision."""
+def _thumbnail_fields(thumbnail: object | None) -> tuple[str | None, int | None]:
+    if thumbnail is None:
+        return None, None
+    file_id = getattr(thumbnail, "file_id", None)
+    if not file_id:
+        return None, None
+    size = getattr(thumbnail, "file_size", None)
+    return str(file_id), size if isinstance(size, int) else None
+
+
+def detect_vision_media(message: Message) -> VisionMedia | None:
+    """Возвращает медиа, которое можно распознать через Vision, или None."""
 
     sticker = getattr(message, "sticker", None)
     if sticker is not None:
-        if getattr(sticker, "is_animated", False):
-            return "анимированный стикер"
-        if getattr(sticker, "is_video", False):
-            return "видео-стикер"
-        return None
+        file_id = getattr(sticker, "file_id", None)
+        if not file_id:
+            return None
+        emoji = str(getattr(sticker, "emoji", "") or "").strip() or None
+        file_size = getattr(sticker, "file_size", None)
+        if not isinstance(file_size, int):
+            file_size = None
+
+        is_animated = bool(getattr(sticker, "is_animated", False))
+        is_video = bool(getattr(sticker, "is_video", False))
+        if not is_animated and not is_video:
+            return VisionMedia(
+                kind="стикер",
+                file_id=str(file_id),
+                file_size=file_size,
+                emoji=emoji,
+                is_static=True,
+            )
+
+        thumbnail_id, thumbnail_size = _thumbnail_fields(
+            getattr(sticker, "thumbnail", None)
+        )
+        return VisionMedia(
+            kind="видео-стикер" if is_video else "анимированный стикер",
+            file_id=str(file_id),
+            file_size=file_size,
+            thumbnail_id=thumbnail_id,
+            thumbnail_size=thumbnail_size,
+            emoji=emoji,
+            can_extract_frame=is_video,
+        )
+
+    animation = getattr(message, "animation", None)
+    if animation is not None:
+        file_id = getattr(animation, "file_id", None)
+        if not file_id:
+            return None
+        file_size = getattr(animation, "file_size", None)
+        thumbnail_id, thumbnail_size = _thumbnail_fields(
+            getattr(animation, "thumbnail", None)
+        )
+        return VisionMedia(
+            kind="гифка",
+            file_id=str(file_id),
+            file_size=file_size if isinstance(file_size, int) else None,
+            thumbnail_id=thumbnail_id,
+            thumbnail_size=thumbnail_size,
+            can_extract_frame=True,
+            is_gif=True,
+        )
+
+    document = getattr(message, "document", None)
+    if document is not None:
+        mime_type = str(getattr(document, "mime_type", "") or "").lower()
+        if mime_type == "image/gif":
+            file_id = getattr(document, "file_id", None)
+            if not file_id:
+                return None
+            file_size = getattr(document, "file_size", None)
+            thumbnail_id, thumbnail_size = _thumbnail_fields(
+                getattr(document, "thumbnail", None)
+            )
+            return VisionMedia(
+                kind="гифка",
+                file_id=str(file_id),
+                file_size=file_size if isinstance(file_size, int) else None,
+                thumbnail_id=thumbnail_id,
+                thumbnail_size=thumbnail_size,
+                can_extract_frame=True,
+                is_gif=True,
+            )
+    return None
+
+
+def unsupported_media_kind(message: Message) -> str | None:
+    """Возвращает тип медиа, которое бот не отправляет в Vision."""
 
     if getattr(message, "animation", None) is not None:
-        return "GIF"
+        return None
+
     if getattr(message, "video", None) is not None:
         return "видео"
     if getattr(message, "video_note", None) is not None:
@@ -86,8 +187,8 @@ def unsupported_media_kind(message: Message) -> str | None:
     document = getattr(message, "document", None)
     if document is not None:
         mime_type = str(getattr(document, "mime_type", "") or "").lower()
-        if mime_type.startswith("video/") or mime_type == "image/gif":
-            return "видео или GIF"
+        if mime_type.startswith("video/"):
+            return "видео"
     return None
 
 

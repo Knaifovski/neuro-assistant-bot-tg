@@ -61,7 +61,7 @@
 | Дайджест, саммари, роутер | `src/services/digest.py`, `src/services/intent.py`, `src/services/summaries.py` | `tests/test_digest.py`, `tests/test_intent.py` |
 | Музыка и видео | `src/services/music.py`, `src/services/media.py`, `_handle_music` / `_handle_media` | `tests/test_music.py`, `tests/test_media.py` |
 | Веб и ссылки | `src/services/web.py`, `_handle_web` | `tests/test_web.py` |
-| Стикеры и vision | `src/services/vision.py`, `_handle_sticker` | `tests/test_vision.py`, `tests/test_handlers.py` |
+| Стикеры, GIF и vision | `src/services/vision.py`, `src/services/frames.py`, `_handle_vision_media` | `tests/test_vision.py`, `tests/test_frames.py`, `tests/test_handlers.py` |
 | Конфиг и env | `src/config.py`, `.env.example`, `config.example.yaml`, README | `tests/test_config.py` |
 | Зависимости и Docker | `requirements*.txt`, `Dockerfile`, `docker-compose.yml`, `src/services/health.py` | smoke + `/health` |
 | Доступ и rate limit | `src/middlewares/access.py`, `src/middlewares/ratelimit.py`, `src/services/access.py`, `src/services/ratelimit.py` | `tests/test_access.py`, `tests/test_ratelimit.py` |

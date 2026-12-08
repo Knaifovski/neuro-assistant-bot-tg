@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from src.utils.telegram import (
     BotIdentity,
     chat_action,
+    detect_vision_media,
     is_addressed_to_bot,
     is_command,
     is_detailed_request,
@@ -115,27 +116,91 @@ def test_message_and_replied_text() -> None:
 def test_media_detection() -> None:
     assert not message_has_media(make_message())
     assert unsupported_media_kind(make_message()) is None
+    assert detect_vision_media(make_message()) is None
 
-    static_sticker = SimpleNamespace(is_animated=False, is_video=False)
+    static_sticker = SimpleNamespace(
+        file_id="static",
+        file_size=128,
+        is_animated=False,
+        is_video=False,
+        emoji="😺",
+    )
     message = make_message(sticker=static_sticker)
     assert message_has_media(message)
     assert unsupported_media_kind(message) is None
+    static_media = detect_vision_media(message)
+    assert static_media is not None
+    assert static_media.kind == "стикер"
+    assert static_media.file_id == "static"
+    assert static_media.is_static
+    assert static_media.emoji == "😺"
 
-    animated_sticker = SimpleNamespace(is_animated=True, is_video=False)
-    assert unsupported_media_kind(make_message(sticker=animated_sticker)) == "анимированный стикер"
+    thumbnail = SimpleNamespace(file_id="thumb", file_size=64)
+    animated_sticker = SimpleNamespace(
+        file_id="animated",
+        file_size=256,
+        is_animated=True,
+        is_video=False,
+        emoji="😂",
+        thumbnail=thumbnail,
+    )
+    message = make_message(sticker=animated_sticker)
+    assert unsupported_media_kind(message) is None
+    animated_media = detect_vision_media(message)
+    assert animated_media is not None
+    assert animated_media.kind == "анимированный стикер"
+    assert animated_media.thumbnail_id == "thumb"
+    assert not animated_media.can_extract_frame
 
-    video_sticker = SimpleNamespace(is_animated=False, is_video=True)
-    assert unsupported_media_kind(make_message(sticker=video_sticker)) == "видео-стикер"
+    video_sticker = SimpleNamespace(
+        file_id="video-sticker",
+        file_size=512,
+        is_animated=False,
+        is_video=True,
+        emoji=None,
+        thumbnail=thumbnail,
+    )
+    video_media = detect_vision_media(make_message(sticker=video_sticker))
+    assert video_media is not None
+    assert video_media.kind == "видео-стикер"
+    assert video_media.can_extract_frame
 
-    assert unsupported_media_kind(make_message(animation=object())) == "GIF"
+    animation = SimpleNamespace(
+        file_id="animation",
+        file_size=1024,
+        thumbnail=thumbnail,
+    )
+    message = make_message(animation=animation)
+    assert unsupported_media_kind(message) is None
+    animation_media = detect_vision_media(message)
+    assert animation_media is not None
+    assert animation_media.kind == "гифка"
+    assert animation_media.kind_accusative == "гифку"
+    assert animation_media.is_gif
+    assert animation_media.can_extract_frame
+
+    gif_document = SimpleNamespace(
+        file_id="gif-doc",
+        file_size=2048,
+        mime_type="image/gif",
+        thumbnail=thumbnail,
+    )
+    message = make_message(document=gif_document)
+    assert unsupported_media_kind(message) is None
+    document_media = detect_vision_media(message)
+    assert document_media is not None
+    assert document_media.kind == "гифка"
+    assert document_media.file_id == "gif-doc"
+
     assert unsupported_media_kind(make_message(video=object())) == "видео"
     assert unsupported_media_kind(make_message(video_note=object())) == "видео-кружок"
     assert (
         unsupported_media_kind(
             make_message(document=SimpleNamespace(mime_type="video/mp4"))
         )
-        == "видео или GIF"
+        == "видео"
     )
+    assert detect_vision_media(make_message(video=object())) is None
 
 
 class FakeActionBot:

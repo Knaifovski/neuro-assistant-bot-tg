@@ -62,9 +62,12 @@ vision:
     Если есть текст — приведи его.
   max_output_tokens: 120
   max_description_chars: 400
-  # low экономит токены и достаточно для статических стикеров.
+  # low экономит токены и достаточно для описания кадра.
   detail: low
   max_file_size_kb: 1024
+  # Если у GIF/видео-стикера нет thumbnail, бот вытащит первый кадр через ffmpeg.
+  max_frame_source_kb: 20480
+  frame_timeout_seconds: 15
 
 media:
   enabled: true

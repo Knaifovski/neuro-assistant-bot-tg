@@ -146,6 +146,8 @@ class VisionConfig(BaseModel):
     max_description_chars: int = Field(default=400, gt=0, le=4096)
     detail: Literal["low", "high", "original", "auto"] = "low"
     max_file_size_kb: int = Field(default=1024, gt=0, le=32768)
+    max_frame_source_kb: int = Field(default=20480, gt=0, le=51200)
+    frame_timeout_seconds: float = Field(default=15.0, gt=0.0, le=120.0)
 
     @field_validator("model")
     @classmethod
@@ -164,6 +166,10 @@ class VisionConfig(BaseModel):
     @property
     def max_file_size_bytes(self) -> int:
         return self.max_file_size_kb * 1024
+
+    @property
+    def max_frame_source_bytes(self) -> int:
+        return self.max_frame_source_kb * 1024
 
 
 class MediaConfig(BaseModel):
