@@ -139,8 +139,7 @@ class VisionConfig(BaseModel):
     timeout_seconds: float = Field(default=30.0, gt=0.0)
     download_timeout_seconds: int = Field(default=30, gt=0, le=300)
     prompt: str = (
-        "Опиши, что изображено на этом стикере. Кратко, 1–2 предложения. "
-        "Если есть текст — приведи его."
+        "Опиши, что изображено. Кратко, 1–2 предложения. Если есть текст — приведи его."
     )
     max_output_tokens: int = Field(default=120, gt=0, le=4096)
     max_description_chars: int = Field(default=400, gt=0, le=4096)
@@ -393,6 +392,9 @@ def _default_chat_history_triggers() -> list[str]:
         "точно",
         "что это",
         "это что",
+        "на фото",
+        "на картинке",
+        "на изображении",
         "это норм",
         "как тебе",
         "как вам",

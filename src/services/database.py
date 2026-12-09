@@ -338,6 +338,30 @@ class Database:
             await conn.commit()
         return stored_id
 
+    async def update_user_message_text(
+        self,
+        chat_id: int,
+        *,
+        message_id: int,
+        text: str,
+    ) -> bool:
+        """Обновляет текст пользовательского сообщения. Возвращает True, если строка была."""
+
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                """
+                UPDATE messages
+                SET text = ?, summary = NULL
+                WHERE chat_id = ? AND message_id = ? AND role = 'user'
+                """,
+                (text, chat_id, message_id),
+            )
+            updated = cursor.rowcount > 0
+            await cursor.close()
+            await conn.commit()
+        return updated
+
     async def get_recent_messages(
         self,
         chat_id: int,

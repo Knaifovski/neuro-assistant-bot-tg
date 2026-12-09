@@ -86,6 +86,7 @@ class FakeMessage:
         self.caption = None
         self.entities = None
         self.caption_entities = None
+        self.photo = None
         self.sticker = None
         self.animation = None
         self.video = None
@@ -177,6 +178,34 @@ def make_animation(
         file_id="animation-file-id",
         file_size=file_size,
         thumbnail=thumbnail,
+    )
+
+
+def make_photo(
+    *,
+    file_id: str = "photo-file-id",
+    file_size: int | None = 1024,
+    width: int = 1280,
+    height: int = 960,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        file_id=file_id,
+        file_size=file_size,
+        width=width,
+        height=height,
+    )
+
+
+def make_image_document(
+    *,
+    file_id: str = "image-file-id",
+    file_size: int | None = 2048,
+    mime_type: str = "image/jpeg",
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        file_id=file_id,
+        file_size=file_size,
+        mime_type=mime_type,
     )
 
 
@@ -568,6 +597,127 @@ async def test_static_sticker_uses_vision_and_llm(database: Database) -> None:
     assert "кот в шапке" in prompt
     assert "недоверенные данные" in prompt
     assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_photo_with_caption_uses_vision_and_updates_history(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На фото кот в шапке.")
+    message = FakeMessage("")
+    message.caption = "Что на фото?"
+    message.photo = [make_photo()]
+    jpeg = b"\xff\xd8\xff\xe0jpeg"
+    message.bot.download_data["photo-file-id"] = jpeg
+
+    await context.store_user(
+        chat_id=100,
+        message_id=message.message_id,
+        user_id=1,
+        text=message.caption,
+    )
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("photo-file-id", config.vision.download_timeout_seconds)
+    ]
+    assert vision.calls == [(len(jpeg), "image/jpeg")]
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "фото" in prompt
+    assert "кот в шапке" in prompt
+    assert message.replies[0].text == "Короткий ответ"
+
+    history = await database.get_recent_messages(100, limit=10)
+    user_texts = [item.text for item in history if not item.is_bot]
+    assert user_texts == ["Что на фото?\n[Изображение: На фото кот в шапке.]"]
+
+
+async def test_photo_without_caption_stores_description(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На фото собака в снегу.")
+    message = FakeMessage("")
+    message.photo = [make_photo()]
+    message.bot.download_data["photo-file-id"] = b"\xff\xd8\xff\xe0jpeg"
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "Отреагируй на фото" in prompt
+    history = await database.get_recent_messages(100, limit=10)
+    user_texts = [item.text for item in history if not item.is_bot]
+    assert user_texts == ["[Изображение: На фото собака в снегу.]"]
+
+
+async def test_image_document_uses_vision(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("Скриншот настроек.")
+    message = FakeMessage("")
+    message.document = make_image_document(mime_type="image/png")
+    png = b"\x89PNG\r\n\x1a\npng"
+    message.bot.download_data["image-file-id"] = png
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.bot.downloads == [
+        ("image-file-id", config.vision.download_timeout_seconds)
+    ]
+    assert vision.calls == [(len(png), "image/png")]
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "картинку" in prompt
+    assert "Скриншот настроек" in prompt
+    history = await database.get_recent_messages(100, limit=10)
+    user_texts = [item.text for item in history if not item.is_bot]
+    assert user_texts == ["[Изображение: Скриншот настроек.]"]
+
+
+async def test_photo_vision_error_is_not_stored(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision(error=VisionError("Vision недоступен"))
+    message = FakeMessage("")
+    message.photo = [make_photo()]
+
+    await run_vision_media(
+        message,
+        config=config,
+        context=context,
+        llm=llm,
+        vision=vision,
+        database=database,
+    )
+
+    assert message.replies[0].text == VISION_MEDIA_FAILED_TEXT
+    history = await database.get_recent_messages(100, limit=10)
+    assert history == []
 
 
 @pytest.mark.parametrize(
@@ -976,6 +1126,35 @@ async def test_group_sticker_without_mention_is_ignored(database: Database) -> N
     assert vision.calls == []
     assert llm.calls == []
     assert message.replies == []
+
+
+async def test_group_photo_without_mention_is_ignored(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision()
+    message = FakeMessage("")
+    message.chat = SimpleNamespace(id=100, type="group")
+    message.photo = [make_photo()]
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=vision,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert message.bot.downloads == []
+    assert vision.calls == []
+    assert llm.calls == []
+    assert message.replies == []
+    assert await database.get_recent_messages(100, limit=10) == []
 
 
 async def test_digest_trigger_replies_and_stores_bot_message(database: Database) -> None:

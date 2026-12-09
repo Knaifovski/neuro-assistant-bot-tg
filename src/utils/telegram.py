@@ -54,6 +54,7 @@ class VisionMedia:
     is_static: bool = False
     can_extract_frame: bool = False
     is_gif: bool = False
+    store_in_history: bool = False
 
     @property
     def kind_accusative(self) -> str:
@@ -80,7 +81,7 @@ def message_author_name(message: Message) -> str | None:
 def message_has_media(message: Message) -> bool:
     return any(
         getattr(message, name, None) is not None
-        for name in ("sticker", "animation", "video", "video_note", "document")
+        for name in ("photo", "sticker", "animation", "video", "video_note", "document")
     )
 
 
@@ -94,8 +95,66 @@ def _thumbnail_fields(thumbnail: object | None) -> tuple[str | None, int | None]
     return str(file_id), size if isinstance(size, int) else None
 
 
-def detect_vision_media(message: Message) -> VisionMedia | None:
+def _photo_size_bytes(photo: object) -> int | None:
+    file_size = getattr(photo, "file_size", None)
+    return file_size if isinstance(file_size, int) else None
+
+
+def _photo_area(photo: object) -> int:
+    width = getattr(photo, "width", 0)
+    height = getattr(photo, "height", 0)
+    if isinstance(width, int) and isinstance(height, int):
+        return width * height
+    return 0
+
+
+def _photo_key(photo: object) -> tuple[int, int]:
+    return (_photo_area(photo), _photo_size_bytes(photo) or 0)
+
+
+def _pick_photo_size(
+    photos: object,
+    *,
+    max_file_size_bytes: int | None,
+) -> object | None:
+    candidates = [
+        photo for photo in photos or () if getattr(photo, "file_id", None)
+    ]
+    if not candidates:
+        return None
+    if max_file_size_bytes is None:
+        return max(candidates, key=_photo_key)
+
+    within_limit = [
+        photo
+        for photo in candidates
+        if _photo_size_bytes(photo) is None
+        or (_photo_size_bytes(photo) or 0) <= max_file_size_bytes
+    ]
+    if within_limit:
+        return max(within_limit, key=_photo_key)
+    return min(candidates, key=_photo_key)
+
+
+def detect_vision_media(
+    message: Message,
+    *,
+    max_file_size_bytes: int | None = None,
+) -> VisionMedia | None:
     """Возвращает медиа, которое можно распознать через Vision, или None."""
+
+    photo_size = _pick_photo_size(
+        getattr(message, "photo", None),
+        max_file_size_bytes=max_file_size_bytes,
+    )
+    if photo_size is not None:
+        return VisionMedia(
+            kind="фото",
+            file_id=str(photo_size.file_id),
+            file_size=_photo_size_bytes(photo_size),
+            is_static=True,
+            store_in_history=True,
+        )
 
     sticker = getattr(message, "sticker", None)
     if sticker is not None:
@@ -169,6 +228,18 @@ def detect_vision_media(message: Message) -> VisionMedia | None:
                 thumbnail_size=thumbnail_size,
                 can_extract_frame=True,
                 is_gif=True,
+            )
+        if mime_type in {"image/jpeg", "image/jpg", "image/png", "image/webp"}:
+            file_id = getattr(document, "file_id", None)
+            if not file_id:
+                return None
+            file_size = getattr(document, "file_size", None)
+            return VisionMedia(
+                kind="картинка",
+                file_id=str(file_id),
+                file_size=file_size if isinstance(file_size, int) else None,
+                is_static=True,
+                store_in_history=True,
             )
     return None
 

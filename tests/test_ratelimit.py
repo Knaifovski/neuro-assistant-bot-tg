@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from aiogram.types import Chat, Message, Sticker, User
+from aiogram.types import Chat, Message, PhotoSize, Sticker, User
 from pydantic import Field
 
 from src.config import RateLimitConfig
@@ -91,6 +91,24 @@ def make_sticker_message(message_id: int) -> FakeStickerMessage:
     )
 
 
+def make_photo_message(message_id: int) -> FakeStickerMessage:
+    return FakeStickerMessage(
+        message_id=message_id,
+        date=datetime.now(UTC),
+        chat=Chat(id=100, type="private"),
+        from_user=User(id=1, is_bot=False, first_name="User"),
+        text="",
+        photo=[
+            PhotoSize(
+                file_id="photo",
+                file_unique_id="unique-photo",
+                width=1280,
+                height=960,
+            )
+        ],
+    )
+
+
 async def test_sticker_without_caption_counts_toward_rate_limit() -> None:
     limiter = RateLimiter(limit=1, window_seconds=60)
     middleware = RateLimitMiddleware(
@@ -106,6 +124,30 @@ async def test_sticker_without_caption_counts_toward_rate_limit() -> None:
 
     first = make_sticker_message(1)
     second = make_sticker_message(2)
+
+    assert await middleware(handler, first, {}) is None
+    assert await middleware(handler, second, {}) is None
+
+    assert handled == [1]
+    assert second.replies
+    assert "Слишком много запросов" in second.replies[0]
+
+
+async def test_photo_without_caption_counts_toward_rate_limit() -> None:
+    limiter = RateLimiter(limit=1, window_seconds=60)
+    middleware = RateLimitMiddleware(
+        limiter,
+        BotIdentity(id=2, username="TestBot"),
+        owner_id=999,
+        config=RateLimitConfig(requests_per_minute=1),
+    )
+    handled: list[int] = []
+
+    async def handler(event, data):
+        handled.append(event.message_id)
+
+    first = make_photo_message(1)
+    second = make_photo_message(2)
 
     assert await middleware(handler, first, {}) is None
     assert await middleware(handler, second, {}) is None

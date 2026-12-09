@@ -77,6 +77,41 @@ class ContextService:
             pinned_ttl_hours=self._context.pinned_ttl_hours,
         )
 
+    async def store_image_description(
+        self,
+        *,
+        chat_id: int,
+        message_id: int | None,
+        user_id: int | None,
+        caption: str | None,
+        description: str,
+        author_name: str | None = None,
+    ) -> int | None:
+        """Сохраняет описание картинки в историю, дополняя существующую подпись."""
+
+        description = description.strip()
+        if not description:
+            return None
+        caption = (caption or "").strip()
+        marker = f"[Изображение: {description}]"
+        text = f"{caption}\n{marker}" if caption else marker
+        text = text[: self._config.max_input_chars]
+        if message_id is not None:
+            updated = await self._db.update_user_message_text(
+                chat_id,
+                message_id=message_id,
+                text=text,
+            )
+            if updated:
+                return None
+        return await self.store_user(
+            chat_id=chat_id,
+            message_id=message_id,
+            user_id=user_id,
+            text=text,
+            author_name=author_name,
+        )
+
     async def store_assistant(
         self,
         *,

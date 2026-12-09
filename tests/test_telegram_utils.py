@@ -192,6 +192,52 @@ def test_media_detection() -> None:
     assert document_media.kind == "гифка"
     assert document_media.file_id == "gif-doc"
 
+    photo_small = SimpleNamespace(
+        file_id="photo-small",
+        file_size=100,
+        width=320,
+        height=240,
+    )
+    photo_large = SimpleNamespace(
+        file_id="photo-large",
+        file_size=2_000,
+        width=1280,
+        height=960,
+    )
+    message = make_message(photo=[photo_small, photo_large])
+    assert message_has_media(message)
+    assert unsupported_media_kind(message) is None
+    photo_media = detect_vision_media(message)
+    assert photo_media is not None
+    assert photo_media.kind == "фото"
+    assert photo_media.file_id == "photo-large"
+    assert photo_media.is_static
+    assert photo_media.store_in_history
+
+    limited_media = detect_vision_media(message, max_file_size_bytes=1024)
+    assert limited_media is not None
+    assert limited_media.file_id == "photo-small"
+
+    too_large_media = detect_vision_media(message, max_file_size_bytes=10)
+    assert too_large_media is not None
+    assert too_large_media.file_id == "photo-small"
+
+    image_document = SimpleNamespace(
+        file_id="image-doc",
+        file_size=2048,
+        mime_type="image/jpeg",
+    )
+    message = make_message(document=image_document)
+    assert message_has_media(message)
+    assert unsupported_media_kind(message) is None
+    image_media = detect_vision_media(message)
+    assert image_media is not None
+    assert image_media.kind == "картинка"
+    assert image_media.file_id == "image-doc"
+    assert image_media.is_static
+    assert image_media.store_in_history
+
+    assert detect_vision_media(make_message(photo=[])) is None
     assert unsupported_media_kind(make_message(video=object())) == "видео"
     assert unsupported_media_kind(make_message(video_note=object())) == "видео-кружок"
     assert (

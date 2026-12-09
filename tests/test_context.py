@@ -224,6 +224,50 @@ async def test_get_history_can_skip_last_bot_message(database: Database) -> None
     assert [item.text for item in history] == ["user 1", "user 2"]
 
 
+async def test_store_image_description_updates_existing_caption(
+    database: Database,
+) -> None:
+    service = ContextService(database, LLMConfig(), make_context_config())
+    await service.store_user(
+        chat_id=100,
+        message_id=5,
+        user_id=1,
+        text="Что на фото?",
+    )
+
+    await service.store_image_description(
+        chat_id=100,
+        message_id=5,
+        user_id=1,
+        caption="Что на фото?",
+        description="Кот в шапке.",
+    )
+
+    history = await database.get_recent_messages(100, limit=10)
+    assert [item.text for item in history] == [
+        "Что на фото?\n[Изображение: Кот в шапке.]"
+    ]
+
+
+async def test_store_image_description_inserts_without_caption(
+    database: Database,
+) -> None:
+    service = ContextService(database, LLMConfig(), make_context_config())
+
+    await service.store_image_description(
+        chat_id=100,
+        message_id=6,
+        user_id=1,
+        caption=None,
+        description="Собака в снегу.",
+    )
+
+    history = await database.get_recent_messages(100, limit=10)
+    assert [item.text for item in history] == [
+        "[Изображение: Собака в снегу.]"
+    ]
+
+
 def test_should_include_history_trigger_or_reply() -> None:
     service = ContextService(
         database=None,  # type: ignore[arg-type]
@@ -235,6 +279,8 @@ def test_should_include_history_trigger_or_reply() -> None:
     assert service.should_include_history(text="что думаешь?", has_reply=False) is True
     assert service.should_include_history(text="а она?", has_reply=False) is True
     assert service.should_include_history(text="разжуй", has_reply=False) is True
+    assert service.should_include_history(text="что на фото?", has_reply=False) is True
+    assert service.should_include_history(text="а что на картинке?", has_reply=False) is True
     assert service.should_include_history(text="привет", has_reply=True) is True
 
 

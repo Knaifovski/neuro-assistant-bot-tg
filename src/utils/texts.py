@@ -76,6 +76,8 @@ DIGEST_PERIOD_EMPTY_TEMPLATE = (
 
 VISION_MEDIA_DEFAULT_PROMPT = "Отреагируй на стикер."
 VISION_GIF_DEFAULT_PROMPT = "Отреагируй на гифку."
+VISION_PHOTO_DEFAULT_PROMPT = "Отреагируй на фото."
+VISION_IMAGE_DEFAULT_PROMPT = "Отреагируй на картинку."
 VISION_MEDIA_DOWNLOAD_FAILED_TEXT = "⚠️ Не смог загрузить медиа. Попробуй ещё раз."
 VISION_MEDIA_FAILED_TEXT = "⚠️ Не смог разобрать медиа. Попробуй описать текстом."
 UNSUPPORTED_MEDIA_TEXT = (

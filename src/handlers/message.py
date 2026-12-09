@@ -41,6 +41,7 @@ from src.utils.telegram import (
     is_command,
     is_detailed_request,
     is_help_request,
+    message_author_name,
     message_text,
     replied_text,
     should_ignore_sender,
@@ -60,10 +61,12 @@ from src.utils.texts import (
     UNSUPPORTED_MEDIA_TEXT,
     VISION_EMOJI_CONTEXT_TEMPLATE,
     VISION_GIF_DEFAULT_PROMPT,
+    VISION_IMAGE_DEFAULT_PROMPT,
     VISION_MEDIA_CONTEXT_TEMPLATE,
     VISION_MEDIA_DEFAULT_PROMPT,
     VISION_MEDIA_DOWNLOAD_FAILED_TEXT,
     VISION_MEDIA_FAILED_TEXT,
+    VISION_PHOTO_DEFAULT_PROMPT,
 )
 
 logger = logging.getLogger(__name__)
@@ -158,9 +161,14 @@ def _vision_media_prompt_text(
     identity: BotIdentity | None,
     media: VisionMedia,
 ) -> str:
-    default_prompt = (
-        VISION_GIF_DEFAULT_PROMPT if media.is_gif else VISION_MEDIA_DEFAULT_PROMPT
-    )
+    if media.is_gif:
+        default_prompt = VISION_GIF_DEFAULT_PROMPT
+    elif media.kind == "фото":
+        default_prompt = VISION_PHOTO_DEFAULT_PROMPT
+    elif media.kind == "картинка":
+        default_prompt = VISION_IMAGE_DEFAULT_PROMPT
+    else:
+        default_prompt = VISION_MEDIA_DEFAULT_PROMPT
     caption = (message.caption or "").strip()
     if not caption:
         return default_prompt
@@ -562,6 +570,31 @@ async def _vision_media_fallback(
     await _safe_reply(message, VISION_MEDIA_FAILED_TEXT)
 
 
+async def _store_vision_description(
+    message: Message,
+    *,
+    media: VisionMedia,
+    description: str,
+    context_service: ContextService,
+) -> None:
+    if not media.store_in_history:
+        return
+    try:
+        await context_service.store_image_description(
+            chat_id=message.chat.id,
+            message_id=message.message_id,
+            user_id=message.from_user.id if message.from_user else None,
+            caption=message.caption,
+            description=description,
+            author_name=message_author_name(message),
+        )
+    except Exception:
+        logger.exception(
+            "vision_history_store_failed",
+            extra={"chat_id": message.chat.id, "kind": media.kind},
+        )
+
+
 async def _handle_vision_media(
     message: Message,
     *,
@@ -698,6 +731,12 @@ async def _handle_vision_media(
             "image_bytes": len(image),
             "description_chars": len(description),
         },
+    )
+    await _store_vision_description(
+        message,
+        media=media,
+        description=description,
+        context_service=context_service,
     )
     await _handle_llm(
         message,
@@ -994,7 +1033,10 @@ async def handle_message(
         return
 
     text = message_text(message)
-    vision_media = detect_vision_media(message)
+    vision_media = detect_vision_media(
+        message,
+        max_file_size_bytes=app_config.vision.max_file_size_bytes,
+    )
     unsupported_media = unsupported_media_kind(message)
     if not text and vision_media is None and unsupported_media is None:
         return
