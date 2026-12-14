@@ -10,7 +10,8 @@
 - загружает `.env` (`EnvSettings`) и `config.yaml` (`load_config`);
 - настраивает логирование и runtime-каталоги;
 - создаёт сервисы и передаёт их в `dispatcher.workflow_data`;
-- регистрирует middleware и роутеры;
+- регистрирует middleware (`message`: `Access → Context → RateLimit`,
+  `callback_query`: `Access`) и роутеры;
 - запускает health server и фоновые циклы;
 - запускает polling.
 
@@ -39,10 +40,10 @@
 ## 3. Слои
 
 - `handlers` — Telegram I/O и выбор сценария.
-- `services` — бизнес-логика.
+- `services` — бизнес-логика и слой данных (`src/services/database.py`: SQLite,
+  история, TTL/pinned, detailed_requests).
 - `middlewares` — доступ, сохранение контекста, rate limit.
 - `utils` — общие функции, тексты, логирование.
-- `database` — SQLite, история, TTL/pinned, detailed_requests.
 
 Поток: handler → service → database / внешний API → handler отвечает пользователю.
 
@@ -54,6 +55,8 @@
 - Новый env-параметр: `EnvSettings` + `.env.example` + README.
 - SQLite: `data/bot.db`, `src/services/database.py`.
 - Очистка и удаление: фоновые циклы в `src/main.py`.
+- HTTP `/health`: `health.host` / `health.port`, `src/services/health.py`;
+  при `status: "degraded"` тоже возвращает 200.
 
 ## 5. Рецепты изменений
 
@@ -106,7 +109,8 @@
 
 ## 6. Связанные решения
 
-- Контекст и история: D-001, D-007, D-008.
+- Контекст и история: D-001, D-003, D-007, D-008, D-011.
 - Дайджест и роутер: D-002, D-004.
 - Музыка: D-005, D-009.
 - Ссылки и приоритеты: D-006.
+- Vision и медиа: D-010, D-011.
