@@ -7,7 +7,7 @@ import sys
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import BotCommand
 from pydantic import ValidationError
 
@@ -81,7 +81,7 @@ async def _deletion_loop(bot: Bot, database: Database) -> None:
                             "message_id": item.message_id,
                         },
                     )
-                except TelegramAPIError as exc:
+                except TelegramBadRequest as exc:
                     logger.info(
                         "scheduled_message_delete_failed",
                         extra={
@@ -90,6 +90,17 @@ async def _deletion_loop(bot: Bot, database: Database) -> None:
                             "reason": str(exc),
                         },
                     )
+                except TelegramAPIError as exc:
+                    # Временная ошибка сети/Telegram: оставляем задачу на повтор.
+                    logger.warning(
+                        "scheduled_message_delete_deferred",
+                        extra={
+                            "chat_id": item.chat_id,
+                            "message_id": item.message_id,
+                            "reason": str(exc),
+                        },
+                    )
+                    continue
                 except Exception:
                     logger.exception(
                         "scheduled_message_delete_unexpected_error",
@@ -98,11 +109,10 @@ async def _deletion_loop(bot: Bot, database: Database) -> None:
                             "message_id": item.message_id,
                         },
                     )
-                finally:
-                    try:
-                        await database.remove_scheduled_deletion(item.id)
-                    except Exception:
-                        logger.exception("scheduled_deletion_cleanup_failed")
+                try:
+                    await database.remove_scheduled_deletion(item.id)
+                except Exception:
+                    logger.exception("scheduled_deletion_cleanup_failed")
         except Exception:
             logger.exception("scheduled_deletion_loop_failed")
         await asyncio.sleep(5)

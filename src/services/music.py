@@ -278,6 +278,23 @@ class MusicService:
     def __init__(self, config: MusicConfig, media_config: MediaConfig) -> None:
         self._config = config
         self._media = media_config
+        self._trigger_patterns = self._compile_triggers(config.trigger_phrases)
+
+    @staticmethod
+    def _compile_triggers(phrases: list[str]) -> list[tuple[str, re.Pattern[str]]]:
+        compiled: list[tuple[str, re.Pattern[str]]] = []
+        for phrase in phrases:
+            parts = phrase.split()
+            if not parts:
+                continue
+            pattern = re.compile(
+                r"(?<![\w])"
+                + r"[\s\-]+".join(re.escape(part) for part in parts)
+                + r"(?![\w])",
+                re.IGNORECASE,
+            )
+            compiled.append((phrase, pattern))
+        return compiled
 
     @property
     def temp_dir(self) -> Path:
@@ -289,14 +306,7 @@ class MusicService:
             return None
 
         best: tuple[tuple[int, int], re.Match[str], str] | None = None
-        for phrase in self._config.trigger_phrases:
-            parts = phrase.split()
-            if not parts:
-                continue
-            pattern = re.compile(
-                r"(?<![\w])" + r"[\s\-]+".join(re.escape(part) for part in parts) + r"(?![\w])",
-                re.IGNORECASE,
-            )
+        for phrase, pattern in self._trigger_patterns:
             match = pattern.search(source)
             if match is None:
                 continue
@@ -604,6 +614,11 @@ class MusicService:
             process.kill()
             await process.wait()
             raise MusicSearchError("превышено время ожидания") from exc
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            raise
 
         if process.returncode != 0:
             error_text = stderr.decode("utf-8", errors="replace")
@@ -676,6 +691,12 @@ class MusicService:
             await process.wait()
             shutil.rmtree(work_dir, ignore_errors=True)
             raise MusicTimeout() from exc
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise
 
         output_text = output.decode("utf-8", errors="replace")
         if process.returncode != 0:

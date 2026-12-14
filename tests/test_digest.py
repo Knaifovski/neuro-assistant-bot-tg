@@ -448,6 +448,31 @@ async def test_burst_fallback_to_message_count(database: Database) -> None:
     assert "сообщение 0" not in prompt
 
 
+async def test_transcript_overflow_keeps_newest_messages(database: Database) -> None:
+    for index in range(4):
+        await add(
+            database,
+            message_id=index,
+            text=f"старое сообщение {index}",
+            minutes_ago=300 - index * 50,
+        )
+    await add(database, message_id=4, text="свежее сообщение 4", minutes_ago=1)
+    llm = FakeLLM("Сводка.")
+    service = make_service(
+        database,
+        digest_config=DigestConfig(
+            max_input_chars=120,
+            min_messages_for_summary=5,
+        ),
+        llm=llm,
+    )
+
+    await service.build(chat_id=100, request=DigestRequest(trigger="дайджест"))
+    prompt = llm.calls[0][1]["content"]
+    assert "свежее сообщение 4" in prompt
+    assert "старое сообщение 0" not in prompt
+
+
 async def test_filtered_bot_messages_leave_empty_digest(database: Database) -> None:
     for index in range(5):
         await add(

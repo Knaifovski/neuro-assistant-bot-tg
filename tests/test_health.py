@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from src.services.health import HealthService
+from aiohttp.test_utils import TestClient, TestServer
+
+from src.services.health import HealthService, create_health_app
 
 
 class Clock:
@@ -72,3 +74,19 @@ async def test_health_format_text(tmp_path: Path) -> None:
     assert "LLM: ✅" in text
     assert "yt-dlp: 2026.01.01" in text
     assert "Uptime:" in text
+
+
+async def test_health_http_endpoint(tmp_path: Path) -> None:
+    service = HealthService(
+        llm=FakeLLM(),  # type: ignore[arg-type]
+        media=FakeMedia(),  # type: ignore[arg-type]
+        temp_dir=tmp_path,
+        clock=Clock(),
+    )
+    async with TestClient(TestServer(create_health_app(service))) as client:
+        response = await client.get("/health")
+        assert response.status == 200
+        payload = await response.json()
+        assert payload["status"] == "ok"
+        assert payload["llm_ok"] is True
+        assert payload["ytdlp_version"] == "2026.01.01"

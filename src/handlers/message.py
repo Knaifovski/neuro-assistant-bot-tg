@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from functools import lru_cache
 from io import BytesIO
 from typing import Any
 
@@ -142,6 +143,11 @@ def _question_without_url(text: str, url: str) -> str:
     return question.strip(" \t\n.,;:!?-—")
 
 
+@lru_cache(maxsize=16)
+def _self_mention_pattern(username: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w@])@{re.escape(username)}\b", re.IGNORECASE)
+
+
 def _strip_self_mention(
     text: str,
     identity: BotIdentity | None,
@@ -150,7 +156,7 @@ def _strip_self_mention(
 ) -> str:
     if identity is None or not identity.username:
         return text
-    pattern = re.compile(rf"(?<![\w@])@{re.escape(identity.username)}\b", re.IGNORECASE)
+    pattern = _self_mention_pattern(identity.username)
     cleaned = pattern.sub("", text)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip(" \t\n.,;:!?-—")
     return cleaned or fallback
@@ -1093,17 +1099,16 @@ async def handle_message(
 
         # 2. Явная ссылка важнее weak-дайджеста и музыки.
         url = _candidate_url(message, text)
-        if url and is_supported_url(url):
-            if app_config.media.enabled:
-                await _handle_media(
-                    message,
-                    url=url,
-                    media_service=media_service,
-                    context_service=context_service,
-                    app_config=app_config,
-                )
-                return
-        elif url and app_config.web.enabled:
+        if url and is_supported_url(url) and app_config.media.enabled:
+            await _handle_media(
+                message,
+                url=url,
+                media_service=media_service,
+                context_service=context_service,
+                app_config=app_config,
+            )
+            return
+        if url and app_config.web.enabled:
             await _handle_web(
                 message,
                 url=url,

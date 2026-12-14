@@ -82,6 +82,11 @@ async def extract_first_frame(
             raise VisionError(
                 f"не удалось получить кадр за {timeout_seconds:g} сек"
             ) from exc
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            raise
 
         if process.returncode != 0:
             error_text = stderr.decode("utf-8", errors="replace").strip()

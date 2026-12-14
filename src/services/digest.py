@@ -662,7 +662,23 @@ class DigestService:
             stamp = self._format_time(item.created_ts, now)
             lines.append(f"[{stamp}] {self._author_label(item)}: {text}")
         transcript = "\n".join(lines)
-        return truncate_text(transcript, self._config.max_input_chars)
+        max_chars = self._config.max_input_chars
+        if len(transcript) <= max_chars:
+            return transcript
+
+        # При переполнении отбрасываем старые сообщения, а не свежие.
+        kept: list[str] = []
+        total = 0
+        for line in reversed(lines):
+            extra = len(line) + (1 if kept else 0)
+            if total + extra > max_chars:
+                break
+            kept.append(line)
+            total += extra
+        if not kept:
+            return truncate_text(lines[-1], max_chars)
+        kept.reverse()
+        return "\n".join(kept)
 
     @staticmethod
     def _format_time(created_ts: float, now: datetime) -> str:

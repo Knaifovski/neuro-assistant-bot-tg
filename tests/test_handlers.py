@@ -570,6 +570,41 @@ async def test_handle_message_routes_generic_url_to_web(database: Database) -> N
     assert "Текст статьи" in llm.calls[-1][0][-1]["content"]
 
 
+async def test_media_disabled_supported_url_falls_back_to_web(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = config.model_copy(
+        update={"media": config.media.model_copy(update={"enabled": False})}
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    page = WebPage(
+        url="https://youtu.be/abc",
+        final_url="https://youtu.be/abc",
+        title="Видео",
+        text="Текст страницы видео.",
+    )
+    web = FakeWebService(page)
+    message = FakeMessage("https://youtu.be/abc это что?")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=web,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert web.calls == ["https://youtu.be/abc"]
+    assert "Текст страницы видео" in llm.calls[-1][0][-1]["content"]
+
+
 async def test_static_sticker_uses_vision_and_llm(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     context = ContextService(database, config.llm, config.context)

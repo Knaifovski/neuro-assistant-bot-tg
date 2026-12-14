@@ -314,6 +314,11 @@ class MediaService:
                 process.kill()
                 await process.wait()
                 raise
+            except BaseException:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+                raise
             if process.returncode == 0:
                 text = output.decode("utf-8", errors="replace").strip()
                 self._version = text.splitlines()[0] if text else "неизвестно"
@@ -356,6 +361,11 @@ class MediaService:
             process.kill()
             await process.wait()
             raise MediaTimeoutError("не удалось получить информацию о видео вовремя") from exc
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            raise
 
         if process.returncode != 0:
             error_text = stderr.decode("utf-8", errors="replace").strip()

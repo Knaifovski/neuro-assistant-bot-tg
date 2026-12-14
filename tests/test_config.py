@@ -88,3 +88,15 @@ def test_invalid_period_pattern_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="period_patterns"):
         load_config(path)
+
+
+@pytest.mark.parametrize("temp_dir", [".", "..", "data", "logs"])
+def test_unsafe_temp_dir_is_rejected(tmp_path: Path, temp_dir: str) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"media:\n  temp_dir: '{temp_dir}'\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="temp_dir"):
+        load_config(path)

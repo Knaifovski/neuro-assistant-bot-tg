@@ -24,7 +24,7 @@
 
 | Задача | Сначала смотреть | Тесты |
 |---|---|---|
-| Запуск, DI, middleware, фоновые задачи | `src/main.py` | `tests/test_handlers.py` |
+| Запуск, DI, middleware, фоновые задачи | `src/main.py` | `tests/test_handlers.py`, `tests/test_main.py` |
 | Команды и меню Telegram | `src/handlers/commands.py`, `src/main.py`, `src/utils/texts.py` | `tests/test_handlers.py` |
 | Кнопка «Подробнее» | `src/handlers/callback.py`, `src/services/database.py` | `tests/test_callback.py` |
 | Роутинг сообщений | `src/handlers/message.py::handle_message` | `tests/test_handlers.py` |

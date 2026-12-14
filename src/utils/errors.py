@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from src.utils.texts import FALLBACK_TEMPLATE
+
 
 class ConfigError(Exception):
     """Ошибка загрузки/валидации конфигурации."""
@@ -24,7 +26,7 @@ class LLMTimeoutError(LLMError):
 
 
 class VisionError(AppError):
-    default_reason = "не удалось разобрать стикер"
+    default_reason = "не удалось разобрать изображение"
 
 
 class MediaError(AppError):
@@ -54,4 +56,4 @@ def user_reason(exc: BaseException) -> str:
 
 
 def fallback_message(exc: BaseException) -> str:
-    return f"⚠️ Не смог обработать запрос: {user_reason(exc)}"
+    return FALLBACK_TEMPLATE.format(reason=user_reason(exc))

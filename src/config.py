@@ -752,6 +752,28 @@ class AppConfig(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_temp_dir(self) -> AppConfig:
+        # cleanup_temp_dir удаляет всё содержимое media.temp_dir при старте.
+        temp = self.media.temp_dir.resolve()
+        if temp == Path(temp.anchor):
+            raise ValueError("media.temp_dir не может быть корнем файловой системы")
+        for root in (Path.cwd().resolve(), Path.home().resolve()):
+            if temp == root or temp in root.parents:
+                raise ValueError(
+                    "media.temp_dir не может быть текущим или домашним каталогом "
+                    "либо их родителем"
+                )
+        for root in (
+            self.database.path.resolve().parent,
+            self.logging.dir.resolve(),
+        ):
+            if temp == root or temp in root.parents or root in temp.parents:
+                raise ValueError(
+                    "media.temp_dir не должен пересекаться с каталогами БД или логов"
+                )
+        return self
+
 
 def load_config(path: str | Path) -> AppConfig:
     """Загружает и валидирует config.yaml."""
