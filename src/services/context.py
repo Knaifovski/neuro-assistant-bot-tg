@@ -174,7 +174,7 @@ class ContextService:
         if mode == "never":
             return False
         if has_reply:
-            return True
+            return False
         normalized = self._normalize_history_text(text)
         return any(pattern.search(normalized) for pattern in self._history_triggers)
 

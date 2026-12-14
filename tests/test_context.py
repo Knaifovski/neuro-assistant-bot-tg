@@ -281,7 +281,8 @@ def test_should_include_history_trigger_or_reply() -> None:
     assert service.should_include_history(text="разжуй", has_reply=False) is True
     assert service.should_include_history(text="что на фото?", has_reply=False) is True
     assert service.should_include_history(text="а что на картинке?", has_reply=False) is True
-    assert service.should_include_history(text="привет", has_reply=True) is True
+    assert service.should_include_history(text="привет", has_reply=True) is False
+    assert service.should_include_history(text="что думаешь?", has_reply=True) is False
 
 
 def test_should_include_history_modes_and_word_boundaries() -> None:

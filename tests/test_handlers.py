@@ -1568,12 +1568,12 @@ async def test_llm_trigger_includes_chat_history_and_last_bot(
     assert "что думаешь" in user_content
 
 
-async def test_llm_reply_includes_chat_history(database: Database) -> None:
+async def test_llm_reply_excludes_chat_history(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     llm = FakeLLM()
     context, digest = await make_digest_services(database, config, llm)
     await seed_messages(context)
-    message = FakeMessage("привет", message_id=10)
+    message = FakeMessage("что думаешь?", message_id=10)
     message.reply_to_message = SimpleNamespace(text="предыдущее сообщение", caption=None)
 
     await handle_message(
@@ -1591,13 +1591,14 @@ async def test_llm_reply_includes_chat_history(database: Database) -> None:
     )
 
     prompt = llm.calls[-1][0]
+    assert "Не отвечай на сообщения из истории" not in prompt[0]["content"]
     user_content = prompt[-1]["content"]
-    assert "<<<CHAT_HISTORY>>>" in user_content
-    assert "сообщение 5" in user_content
+    assert "<<<CHAT_HISTORY>>>" not in user_content
+    assert "сообщение 5" not in user_content
     assert "Сообщение, на которое отвечают:" in user_content
     assert "предыдущее сообщение" in user_content
     assert "<<<CURRENT_REQUEST>>>" in user_content
-    assert "привет" in user_content
+    assert "что думаешь" in user_content
 
 
 async def test_unsupported_video_with_mention_gets_fallback(database: Database) -> None:
