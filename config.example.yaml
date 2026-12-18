@@ -171,8 +171,8 @@ context:
   # Сколько последних сообщений подставлять в контекст LLM.
   context_window_messages: 10
   # Когда включать историю для обычного LLM: always | trigger_or_reply | never
-  chat_history_mode: trigger_or_reply
-  # История включается по этим фразам (word boundaries), если сообщение не reply.
+  chat_history_mode: always
+  # Для trigger_or_reply: история включается по этим фразам (word boundaries) или в reply.
   chat_history_triggers:
     - "что думаешь"
     - "что скажешь"

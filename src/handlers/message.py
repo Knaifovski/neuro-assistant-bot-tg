@@ -772,6 +772,24 @@ async def _handle_llm(
 ) -> None:
     prompt_text = _strip_self_mention(text, bot_identity)
     replied = replied_text(message)
+    replied_message = message.reply_to_message
+    current_author = message_author_name(message)
+    replied_author = (
+        message_author_name(replied_message)
+        if replied_message is not None
+        else None
+    )
+    replied_is_bot = False
+    if replied_message is not None:
+        replied_user = getattr(replied_message, "from_user", None)
+        if replied_user is not None:
+            replied_is_bot = bool(
+                getattr(replied_user, "is_bot", False)
+                or (
+                    bot_identity is not None
+                    and getattr(replied_user, "id", None) == bot_identity.id
+                )
+            )
     detailed = is_detailed_request(text) or is_detailed_request(prompt_text)
 
     try:
@@ -794,6 +812,9 @@ async def _handle_llm(
                     detailed=True,
                     extra_context=extra_context,
                     bot_identity=bot_identity,
+                    current_author=current_author,
+                    replied_author=replied_author,
+                    replied_is_bot=replied_is_bot,
                 )
                 answer = await llm_service.complete(prompt.messages, detailed=True)
                 sent = await message.reply(answer)
@@ -812,6 +833,9 @@ async def _handle_llm(
                 detailed=False,
                 extra_context=extra_context,
                 bot_identity=bot_identity,
+                current_author=current_author,
+                replied_author=replied_author,
+                replied_is_bot=replied_is_bot,
             )
             detailed_prompt = context_service.build_messages(
                 history=history,
@@ -820,6 +844,9 @@ async def _handle_llm(
                 detailed=True,
                 extra_context=extra_context,
                 bot_identity=bot_identity,
+                current_author=current_author,
+                replied_author=replied_author,
+                replied_is_bot=replied_is_bot,
             )
             answer = await llm_service.complete(short_prompt.messages, detailed=False)
 

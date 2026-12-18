@@ -413,9 +413,7 @@ class ContextConfig(BaseModel):
     pinned_ttl_hours: int = Field(default=0, ge=0, le=8760)
     cleanup_interval_minutes: int = Field(default=60, ge=1, le=1440)
     context_window_messages: int = Field(default=10, ge=1, le=1000)
-    chat_history_mode: Literal["always", "trigger_or_reply", "never"] = (
-        "trigger_or_reply"
-    )
+    chat_history_mode: Literal["always", "trigger_or_reply", "never"] = "always"
     chat_history_triggers: list[str] = Field(
         default_factory=_default_chat_history_triggers
     )

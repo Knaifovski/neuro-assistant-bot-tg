@@ -66,16 +66,23 @@ def message_text(message: Message) -> str:
 
 
 def message_author_name(message: Message) -> str | None:
-    """Имя автора для дайджеста: full_name, @username или id."""
+    """Уникальная подпись автора: «Имя (@username)», иначе имя, @username или id."""
 
-    user = message.from_user
+    user = getattr(message, "from_user", None)
     if user is None:
         return None
     name = str(getattr(user, "full_name", "") or "").strip()
-    if not name:
-        username = str(getattr(user, "username", "") or "").strip()
-        name = f"@{username}" if username else str(user.id)
-    return name[:100]
+    username = str(getattr(user, "username", "") or "").strip()
+    handle = ""
+    if username:
+        handle = username if username.startswith("@") else f"@{username}"
+    if name and handle and handle.casefold() != name.casefold():
+        return f"{name} ({handle})"[:100]
+    if name:
+        return name[:100]
+    if handle:
+        return handle[:100]
+    return str(user.id)[:100]
 
 
 def message_has_media(message: Message) -> bool:

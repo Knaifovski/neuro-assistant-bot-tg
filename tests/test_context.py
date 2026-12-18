@@ -175,8 +175,8 @@ async def test_context_window_and_bot_filter(database: Database) -> None:
     service = ContextService(database, LLMConfig(), config)
     history = await service.get_history(chat_id=100)
 
-    # Берём последние 3 сообщения окна, затем убираем из них бота.
-    assert [item.text for item in history] == ["user 3", "user 4"]
+    # Окно считается по пользовательским сообщениям, бот его не съедает.
+    assert [item.text for item in history] == ["user 2", "user 3", "user 4"]
 
 
 async def test_get_history_includes_last_bot_message(database: Database) -> None:
@@ -281,8 +281,8 @@ def test_should_include_history_trigger_or_reply() -> None:
     assert service.should_include_history(text="разжуй", has_reply=False) is True
     assert service.should_include_history(text="что на фото?", has_reply=False) is True
     assert service.should_include_history(text="а что на картинке?", has_reply=False) is True
-    assert service.should_include_history(text="привет", has_reply=True) is False
-    assert service.should_include_history(text="что думаешь?", has_reply=True) is False
+    assert service.should_include_history(text="привет", has_reply=True) is True
+    assert service.should_include_history(text="что думаешь?", has_reply=True) is True
 
 
 def test_should_include_history_modes_and_word_boundaries() -> None:
@@ -309,6 +309,7 @@ def test_should_include_history_modes_and_word_boundaries() -> None:
     assert never.should_include_history(text="что думаешь?", has_reply=True) is False
     assert only_he.should_include_history(text="а она?", has_reply=False) is False
     assert only_he.should_include_history(text="а он?", has_reply=False) is True
+    assert only_he.should_include_history(text="привет", has_reply=True) is True
 
 
 class SummaryLLM:
@@ -419,6 +420,49 @@ async def test_author_name_is_stored(database: Database) -> None:
 
     history = await service.get_history(chat_id=100)
     assert history[0].author_name == "Иван Петров"
+
+
+def test_build_prompt_labels_current_author_and_bot_reply() -> None:
+    config = LLMConfig(system_prompt="SYSTEM", persona_prompt="")
+    service = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=config,
+        context_config=ContextConfig(include_last_bot_message_in_history=False),
+    )
+    from src.services.database import StoredMessage
+
+    history = [
+        StoredMessage(
+            role="user",
+            text="привет",
+            user_id=10,
+            author_name="Иван (@ivan)",
+        ),
+        StoredMessage(
+            role="user",
+            text="старое сообщение",
+            user_id=11,
+            author_name=None,
+        ),
+    ]
+
+    prompt = service.build_messages(
+        history=history,
+        current_text="охереть",
+        replied_text="мой прошлый ответ",
+        current_author="Пётр (@petr)",
+        replied_author="TestBot",
+        replied_is_bot=True,
+    )
+
+    system = prompt.messages[0]["content"]
+    assert "Не путай участников" in system
+    content = prompt.messages[-1]["content"]
+    assert "Иван (@ivan): привет" in content
+    assert "Пользователь 11: старое сообщение" in content
+    assert "Автор запроса: Пётр (@petr)" in content
+    assert "Автор: Сашка (это ты, бот)" in content
+    assert "мой прошлый ответ" in content
 
 
 async def test_context_uses_context_window(database: Database) -> None:

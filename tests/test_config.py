@@ -29,7 +29,7 @@ def test_load_example_config() -> None:
     assert config.music.trigger_phrases
     assert config.context.buffer_size > 0
     assert config.context.pinned_last_n <= config.context.buffer_size
-    assert config.context.chat_history_mode == "trigger_or_reply"
+    assert config.context.chat_history_mode == "always"
     assert config.context.chat_history_triggers
     assert config.context.include_last_bot_message_in_history is True
     assert config.digest.enabled

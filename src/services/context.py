@@ -15,6 +15,12 @@ _HISTORY_INSTRUCTION = (
     "Ответь только на текущий запрос пользователя."
 )
 
+_AUTHOR_INSTRUCTION = (
+    "В чате могут писать разные участники: строки истории и цитаты подписаны "
+    "авторами. Не путай участников и не приписывай одному человеку слова другого. "
+    "Если автором сообщения указан ты (бот), это твой собственный предыдущий ответ."
+)
+
 
 @dataclass(frozen=True)
 class BuiltPrompt:
@@ -174,7 +180,7 @@ class ContextService:
         if mode == "never":
             return False
         if has_reply:
-            return False
+            return True
         normalized = self._normalize_history_text(text)
         return any(pattern.search(normalized) for pattern in self._history_triggers)
 
@@ -184,14 +190,12 @@ class ContextService:
         chat_id: int,
         exclude_message_id: int | None = None,
     ) -> list[StoredMessage]:
-        window = await self._db.get_recent_messages(
-            chat_id,
-            limit=self._context.context_window_messages,
-            exclude_message_id=exclude_message_id,
-        )
-
         if self._context.include_bot_messages_in_context:
-            history = window
+            history = await self._db.get_recent_messages(
+                chat_id,
+                limit=self._context.context_window_messages,
+                exclude_message_id=exclude_message_id,
+            )
             if (
                 self._context.use_bot_summary_in_context
                 and self._summaries is not None
@@ -200,7 +204,14 @@ class ContextService:
                 history = await self._summaries.ensure_summaries(history)
             return history
 
-        history = [item for item in window if not item.is_bot]
+        # Окно считается по пользовательским сообщениям: фильтрация бота
+        # не должна уменьшать количество доступных сообщений чата.
+        history = await self._db.get_recent_messages(
+            chat_id,
+            limit=self._context.context_window_messages,
+            exclude_message_id=exclude_message_id,
+            exclude_bots=True,
+        )
         if self._context.include_last_bot_message_in_history:
             last_bot = await self._db.get_last_bot_message(
                 chat_id,
@@ -291,6 +302,8 @@ class ContextService:
             return name
         if item.is_bot:
             return self._config.assistant_name
+        if item.user_id is not None:
+            return f"Пользователь {item.user_id}"
         return "Пользователь"
 
     def build_messages(
@@ -302,6 +315,9 @@ class ContextService:
         detailed: bool = False,
         extra_context: str | None = None,
         bot_identity: BotIdentity | None = None,
+        current_author: str | None = None,
+        replied_author: str | None = None,
+        replied_is_bot: bool = False,
     ) -> BuiltPrompt:
         system_prompt = self._build_system_prompt(bot_identity)
 
@@ -336,6 +352,8 @@ class ContextService:
 
         if history_lines:
             system_prompt = f"{system_prompt}\n\n{_HISTORY_INSTRUCTION}"
+        if history_lines or replied_text or current_author or replied_author:
+            system_prompt = f"{system_prompt}\n\n{_AUTHOR_INSTRUCTION}"
 
         sections: list[str] = []
         if history_lines:
@@ -346,15 +364,24 @@ class ContextService:
             )
         if replied_text:
             replied = replied_text.strip()[: self._config.max_replied_chars]
-            sections.append(f"Сообщение, на которое отвечают:\n{replied}")
+            replied_header = "Сообщение, на которое отвечают:"
+            if replied_is_bot:
+                replied_header += (
+                    f"\nАвтор: {self._config.assistant_name} (это ты, бот)"
+                )
+            elif replied_author:
+                replied_header += f"\nАвтор: {replied_author}"
+            sections.append(f"{replied_header}\n{replied}")
         if extra_context:
             sections.append(extra_context.strip())
 
         current = (current_text or "").strip()[: self._config.max_input_chars]
         if detailed and self._config.detailed_suffix.strip():
             current = f"{current}\n\n{self._config.detailed_suffix.strip()}"
+        current_prefix = f"Автор запроса: {current_author}\n" if current_author else ""
         sections.append(
-            "<<<CURRENT_REQUEST>>>\n"
+            current_prefix
+            + "<<<CURRENT_REQUEST>>>\n"
             + current
             + "\n<<<END_CURRENT_REQUEST>>>"
         )

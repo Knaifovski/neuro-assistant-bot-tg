@@ -11,6 +11,7 @@ from src.utils.telegram import (
     is_command,
     is_detailed_request,
     is_help_request,
+    message_author_name,
     message_has_media,
     message_text,
     replied_text,
@@ -102,6 +103,31 @@ def test_help_detection() -> None:
     assert not is_help_request("помоги с задачкой")
     assert not is_help_request("нужна помощь с кодом")
     assert not is_help_request("обычный вопрос")
+
+
+def test_message_author_name_is_unique() -> None:
+    message = make_message(
+        from_user=SimpleNamespace(
+            id=7,
+            is_bot=False,
+            full_name="Иван Петров",
+            username="ivan",
+        )
+    )
+    assert message_author_name(message) == "Иван Петров (@ivan)"
+
+    message = make_message(
+        from_user=SimpleNamespace(id=7, is_bot=False, full_name="Иван Петров")
+    )
+    assert message_author_name(message) == "Иван Петров"
+
+    message = make_message(
+        from_user=SimpleNamespace(id=7, is_bot=False, username="ivan")
+    )
+    assert message_author_name(message) == "@ivan"
+
+    message = make_message(from_user=SimpleNamespace(id=7, is_bot=False))
+    assert message_author_name(message) == "7"
 
 
 def test_message_and_replied_text() -> None:

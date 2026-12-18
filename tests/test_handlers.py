@@ -1525,7 +1525,7 @@ async def test_detailed_new_word_sets_detailed_mode(database: Database) -> None:
     assert message.replies[0].text == "Подробный ответ"
 
 
-async def test_llm_self_contained_question_has_no_chat_history(
+async def test_llm_always_includes_chat_history_by_default(
     database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
@@ -1556,12 +1556,43 @@ async def test_llm_self_contained_question_has_no_chat_history(
     prompt = llm.calls[-1][0]
     assert len(prompt) == 2
     user_content = prompt[-1]["content"]
-    assert "<<<CHAT_HISTORY>>>" not in user_content
-    assert "сообщение 1" not in user_content
-    assert "прошлый ответ бота" not in user_content
+    assert "<<<CHAT_HISTORY>>>" in user_content
+    assert "сообщение 1" in user_content
+    assert "прошлый ответ бота" in user_content
     assert "<<<CURRENT_REQUEST>>>" in user_content
     assert "2+2" in user_content
-    assert "Не отвечай на сообщения из истории" not in prompt[0]["content"]
+    assert "Не отвечай на сообщения из истории" in prompt[0]["content"]
+
+
+async def test_llm_never_mode_excludes_chat_history(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = config.model_copy(
+        update={"context": config.context.model_copy(update={"chat_history_mode": "never"})}
+    )
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await seed_messages(context)
+    message = FakeMessage("Сколько будет 2+2?", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    prompt = llm.calls[-1][0]
+    user_content = prompt[-1]["content"]
+    assert "<<<CHAT_HISTORY>>>" not in user_content
+    assert "сообщение 1" not in user_content
+    assert "<<<CURRENT_REQUEST>>>" in user_content
 
 
 async def test_llm_trigger_includes_chat_history_and_last_bot(
@@ -1603,13 +1634,30 @@ async def test_llm_trigger_includes_chat_history_and_last_bot(
     assert "что думаешь" in user_content
 
 
-async def test_llm_reply_excludes_chat_history(database: Database) -> None:
+async def test_llm_reply_includes_chat_history_and_bot_author(
+    database: Database,
+) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     llm = FakeLLM()
     context, digest = await make_digest_services(database, config, llm)
     await seed_messages(context)
-    message = FakeMessage("что думаешь?", message_id=10)
-    message.reply_to_message = SimpleNamespace(text="предыдущее сообщение", caption=None)
+    message = FakeMessage("охереть", message_id=10)
+    message.from_user = SimpleNamespace(
+        id=5,
+        is_bot=False,
+        full_name="Пётр",
+        username="petr",
+    )
+    message.reply_to_message = SimpleNamespace(
+        text="Синдром главного героя — это у меня не синдром, а образ жизни.",
+        caption=None,
+        from_user=SimpleNamespace(
+            id=1,
+            is_bot=True,
+            full_name="TestBot",
+            username="TestBot",
+        ),
+    )
 
     await handle_message(
         message,
@@ -1626,14 +1674,60 @@ async def test_llm_reply_excludes_chat_history(database: Database) -> None:
     )
 
     prompt = llm.calls[-1][0]
-    assert "Не отвечай на сообщения из истории" not in prompt[0]["content"]
+    assert "Не отвечай на сообщения из истории" in prompt[0]["content"]
+    assert "это твой собственный предыдущий ответ" in prompt[0]["content"]
     user_content = prompt[-1]["content"]
-    assert "<<<CHAT_HISTORY>>>" not in user_content
-    assert "сообщение 5" not in user_content
+    assert "<<<CHAT_HISTORY>>>" in user_content
+    assert "сообщение 5" in user_content
+    assert "Автор запроса: Пётр (@petr)" in user_content
     assert "Сообщение, на которое отвечают:" in user_content
-    assert "предыдущее сообщение" in user_content
+    assert "Автор: Сашка (это ты, бот)" in user_content
+    assert "Синдром главного героя" in user_content
     assert "<<<CURRENT_REQUEST>>>" in user_content
-    assert "что думаешь" in user_content
+    assert "охереть" in user_content
+
+
+async def test_llm_reply_to_other_user_has_author_without_bot_marker(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    message = FakeMessage("что скажешь?", message_id=10)
+    message.from_user = SimpleNamespace(
+        id=5,
+        is_bot=False,
+        full_name="Пётр",
+        username="petr",
+    )
+    message.reply_to_message = SimpleNamespace(
+        text="вопрос другого участника",
+        caption=None,
+        from_user=SimpleNamespace(
+            id=7,
+            is_bot=False,
+            full_name="Иван",
+            username="ivan",
+        ),
+    )
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    user_content = llm.calls[-1][0][-1]["content"]
+    assert "Автор: Иван (@ivan)" in user_content
+    assert "(это ты, бот)" not in user_content
 
 
 async def test_unsupported_video_with_mention_gets_fallback(database: Database) -> None:
