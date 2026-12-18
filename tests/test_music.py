@@ -14,10 +14,15 @@ from src.services.database import Database
 from src.services.music import (
     DownloadedAudio,
     MusicDownloadError,
+    MusicDownloadForbidden,
     MusicNotFound,
+    MusicRateLimited,
     MusicRequest,
     MusicService,
     MusicTrack,
+    MusicTrackUnavailable,
+    MusicYouTubeBlocked,
+    classify_download_failure,
     dedupe_tracks,
     score_track,
 )
@@ -336,7 +341,7 @@ async def test_select_best_only_returns_highest_llm_confidence() -> None:
             )
 
     selected = await service.select("запрос", tracks, FakeRankLLM())  # type: ignore[arg-type]
-    assert [track.id for track in selected] == ["1"]
+    assert [track.id for track in selected] == ["1", "2", "3"]
 
 
 async def test_select_falls_back_to_local_on_bad_llm_json() -> None:
@@ -350,6 +355,80 @@ async def test_select_falls_back_to_local_on_bad_llm_json() -> None:
 
     selected = await service.select("нужный трек", tracks, BrokenLLM())  # type: ignore[arg-type]
     assert [track.id for track in selected] == ["1"]
+
+
+async def test_select_valid_empty_llm_response_stays_empty() -> None:
+    config = MusicConfig(llm_rerank=True, min_local_score=0.0)
+    service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
+    tracks = [MusicTrack("1", "https://e/1", "Нужный трек", "A", 100)]
+
+    class EmptyLLM:
+        async def complete_raw(self, messages, **kwargs):
+            return json.dumps({"matches": [], "reason": "no match"})
+
+    selected = await service.select("нужный трек", tracks, EmptyLLM())  # type: ignore[arg-type]
+    assert selected == []
+
+
+def test_classify_download_failure() -> None:
+    bot_check = (
+        "[youtube] [jsc:deno] Solving JS challenges using deno\n"
+        "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. "
+        "Use --cookies-from-browser or --cookies for the authentication."
+    )
+    assert isinstance(classify_download_failure(bot_check, 50), MusicYouTubeBlocked)
+
+    forbidden = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+    assert isinstance(classify_download_failure(forbidden, 50), MusicDownloadForbidden)
+
+    rate_limited = "ERROR: HTTP Error 429: Too Many Requests"
+    assert isinstance(classify_download_failure(rate_limited, 50), MusicRateLimited)
+
+    unavailable = "ERROR: [youtube] abc: Video unavailable"
+    assert isinstance(classify_download_failure(unavailable, 50), MusicTrackUnavailable)
+
+    generic = "ERROR: something went wrong"
+    error = classify_download_failure(generic, 50)
+    assert type(error) is MusicDownloadError
+
+
+async def test_download_retries_transient_error() -> None:
+    config = MusicConfig(download_attempts=3, download_retry_delay_sec=0)
+    service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
+    track = MusicTrack("1", "https://e/1", "Кошка", "Изделие 104", 184)
+    calls = 0
+    audio = DownloadedAudio(Path("track.mp3"), track.title, track.channel, track.duration)
+
+    async def fake_download_once(requested: MusicTrack) -> DownloadedAudio:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise MusicYouTubeBlocked()
+        return audio
+
+    service._download_once = fake_download_once  # type: ignore[method-assign]
+
+    result = await service.download(track)
+    assert result is audio
+    assert calls == 3
+
+
+async def test_download_does_not_retry_unavailable_track() -> None:
+    config = MusicConfig(download_attempts=3, download_retry_delay_sec=0)
+    service = MusicService(config, load_config(PROJECT_ROOT / "config.example.yaml").media)
+    track = MusicTrack("1", "https://e/1", "Кошка", "Изделие 104", 184)
+    calls = 0
+
+    async def fake_download_once(requested: MusicTrack) -> DownloadedAudio:
+        nonlocal calls
+        calls += 1
+        raise MusicTrackUnavailable()
+
+    service._download_once = fake_download_once  # type: ignore[method-assign]
+
+    with pytest.raises(MusicTrackUnavailable):
+        await service.download(track)
+    assert calls == 1
 
 
 async def test_music_handler_sends_audio_and_schedules_deletion(
@@ -419,3 +498,119 @@ async def test_music_handler_shows_download_error(
     assert message.audios == []
     assert message.replies[0].edits
     assert "Нашёл, но скачать не смог" in message.replies[0].edits[-1]
+
+
+@pytest.mark.parametrize(
+    ("error_cls", "expected"),
+    [
+        (MusicYouTubeBlocked, "не бот"),
+        (MusicDownloadForbidden, "403"),
+        (MusicRateLimited, "429"),
+        (MusicTrackUnavailable, "недоступен"),
+    ],
+)
+async def test_music_handler_shows_specific_download_error(
+    tmp_path: Path,
+    database: Database,
+    error_cls: type[MusicDownloadError],
+    expected: str,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    message = FakeMessage()
+
+    class FailingService(FakeMusicService):
+        async def download(self, track: MusicTrack) -> DownloadedAudio:
+            raise error_cls()
+
+    failing = FailingService(
+        [MusicTrack("1", "https://e/1", "Трек", "Артист", 100)],
+        tmp_path / "x.mp3",
+    )
+
+    await _handle_music(
+        message,
+        request=MusicRequest("найди трек", "запрос"),
+        music_service=failing,  # type: ignore[arg-type]
+        llm_service=None,  # type: ignore[arg-type]
+        context_service=context,
+        db=database,
+        app_config=config,
+    )
+
+    assert message.audios == []
+    assert expected in message.replies[0].edits[-1]
+
+
+async def test_music_handler_falls_back_to_next_candidate(
+    tmp_path: Path,
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    audio_path = tmp_path / "work" / "track.mp3"
+    audio_path.parent.mkdir()
+    audio_path.write_bytes(b"audio")
+    tracks = [
+        MusicTrack("1", "https://e/1", "Первый", "Артист", 100),
+        MusicTrack("2", "https://e/2", "Второй", "Артист", 110),
+    ]
+
+    class FallbackService(FakeMusicService):
+        async def download(self, track: MusicTrack) -> DownloadedAudio:
+            if track.id == "1":
+                raise MusicDownloadForbidden()
+            return await super().download(track)
+
+    music = FallbackService(tracks, audio_path)
+    message = FakeMessage()
+
+    await _handle_music(
+        message,
+        request=MusicRequest("найди трек", "запрос"),
+        music_service=music,  # type: ignore[arg-type]
+        llm_service=None,  # type: ignore[arg-type]
+        context_service=context,
+        db=database,
+        app_config=config,
+    )
+
+    assert [audio["title"] for audio in message.audios] == ["Второй"]
+    assert message.replies[0].deleted
+    assert len(music.cleaned) == 1
+
+
+async def test_music_handler_shows_send_error(
+    tmp_path: Path,
+    database: Database,
+) -> None:
+    from aiogram.exceptions import TelegramBadRequest
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.database.context_keep)
+    audio_path = tmp_path / "work" / "track.mp3"
+    audio_path.parent.mkdir()
+    audio_path.write_bytes(b"audio")
+
+    class FailingSendMessage(FakeMessage):
+        async def reply_audio(self, file, **kwargs):
+            raise TelegramBadRequest(None, "network error")  # type: ignore[arg-type]
+
+    music = FakeMusicService(
+        [MusicTrack("1", "https://e/1", "Трек", "Артист", 100)],
+        audio_path,
+    )
+    message = FailingSendMessage()
+
+    await _handle_music(
+        message,
+        request=MusicRequest("найди трек", "запрос"),
+        music_service=music,  # type: ignore[arg-type]
+        llm_service=None,  # type: ignore[arg-type]
+        context_service=context,
+        db=database,
+        app_config=config,
+    )
+
+    assert "не смог отправить в Telegram" in message.replies[0].edits[-1]
+    assert len(music.cleaned) == 1

@@ -294,6 +294,8 @@ class MusicConfig(BaseModel):
     audio_quality: str = "192"
     search_timeout_sec: float = Field(default=30.0, gt=0.0)
     download_timeout_sec: float = Field(default=120.0, gt=0.0)
+    download_attempts: int = Field(default=3, ge=1, le=5)
+    download_retry_delay_sec: float = Field(default=2.0, ge=0.0, le=30.0)
     max_file_size_mb: int = Field(default=50, gt=0, le=2000)
     delete_sent_after_sec: int = Field(default=600, ge=0, le=172800)
 

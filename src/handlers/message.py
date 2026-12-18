@@ -26,6 +26,7 @@ from src.services.music import (
     MusicError,
     MusicNotFound,
     MusicRequest,
+    MusicSendError,
     MusicService,
     MusicTimeout,
     MusicTooLarge,
@@ -72,6 +73,9 @@ from src.utils.texts import (
 
 logger = logging.getLogger(__name__)
 router = Router(name="messages")
+
+# Сколько дополнительных кандидатов пробовать, если выбранный трек не скачался.
+_MUSIC_FALLBACK_CANDIDATES = 2
 
 
 def _candidate_url(message: Message, text: str) -> str | None:
@@ -294,11 +298,13 @@ async def _schedule_deletion_safe(
 def _music_failure(errors: list[MusicError], query: str) -> MusicError:
     if not errors:
         return MusicNotFound(query)
-    if all(isinstance(error, MusicTooLarge) for error in errors):
-        return errors[0]
-    if all(isinstance(error, MusicTimeout) for error in errors):
-        return errors[0]
-    return MusicDownloadError()
+    first = errors[0]
+    if all(type(error) is type(first) for error in errors):
+        return first
+    for error in errors:
+        if type(error) is not MusicDownloadError:
+            return error
+    return first
 
 
 async def _handle_music(
@@ -328,17 +334,23 @@ async def _handle_music(
             selected = await music_service.select(request.query, tracks, llm_service)
             if not selected:
                 raise MusicNotFound(request.query)
-            if app_config.music.best_only:
-                selected = selected[:1]
 
-        total = len(selected)
+        max_send = 1 if app_config.music.best_only else app_config.music.max_tracks
+        total = min(len(selected), max_send)
+        candidate_limit = min(len(selected), max_send + _MUSIC_FALLBACK_CANDIDATES)
+        candidates = selected[:candidate_limit]
         sent_count = 0
         errors: list[MusicError] = []
 
-        for index, track in enumerate(selected, start=1):
+        for index, track in enumerate(candidates, start=1):
+            if sent_count >= max_send:
+                break
             await _safe_edit(
                 status,
-                MUSIC_DOWNLOADING_TEMPLATE.format(current=index, total=total),
+                MUSIC_DOWNLOADING_TEMPLATE.format(
+                    current=min(index, total),
+                    total=total,
+                ),
             )
             audio: DownloadedAudio | None = None
             try:
@@ -379,6 +391,7 @@ async def _handle_music(
                     "music_sent",
                     extra={
                         "chat_id": message.chat.id,
+                        "track_id": track.id,
                         "title": track.title,
                         "duration": track.duration,
                     },
@@ -389,13 +402,22 @@ async def _handle_music(
                     "music_track_failed",
                     extra={
                         "chat_id": message.chat.id,
+                        "track_id": track.id,
                         "title": track.title,
                         "reason": exc.user_reason,
                     },
                 )
             except TelegramAPIError:
-                errors.append(MusicDownloadError())
-                logger.warning("music_audio_send_failed", exc_info=True)
+                errors.append(MusicSendError())
+                logger.warning(
+                    "music_audio_send_failed",
+                    extra={
+                        "chat_id": message.chat.id,
+                        "track_id": track.id,
+                        "title": track.title,
+                    },
+                    exc_info=True,
+                )
             finally:
                 if audio is not None:
                     try:
@@ -419,7 +441,7 @@ async def _handle_music(
             extra={
                 "chat_id": message.chat.id,
                 "query": request.query,
-                "selected": total,
+                "selected": len(selected),
                 "sent": sent_count,
                 "failed": len(errors),
             },

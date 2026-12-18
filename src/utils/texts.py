@@ -54,6 +54,20 @@ MEDIA_DEFAULT_TITLE = "Видео"
 MUSIC_SEARCHING_TEXT = "🔎 Ищу трек…"
 MUSIC_DOWNLOADING_TEMPLATE = "⬇️ Скачиваю аудио: {current}/{total}…"
 MUSIC_EMPTY_QUERY_TEMPLATE = "Уточни название трека после «{trigger}»."
+MUSIC_DOWNLOAD_FAILED_TEXT = "Нашёл, но скачать не смог. Попробуй другую формулировку."
+MUSIC_YOUTUBE_BLOCKED_TEXT = (
+    "YouTube требует подтвердить, что я не бот. Попробуй ещё раз через пару минут."
+)
+MUSIC_DOWNLOAD_FORBIDDEN_TEXT = (
+    "YouTube не отдал файл (403). Попробуй ещё раз чуть позже."
+)
+MUSIC_RATE_LIMITED_TEXT = (
+    "YouTube временно ограничил скачивание (429). Попробуй ещё раз чуть позже."
+)
+MUSIC_TRACK_UNAVAILABLE_TEXT = "Трек недоступен на YouTube."
+MUSIC_SEND_FAILED_TEXT = (
+    "Скачал, но не смог отправить в Telegram. Попробуй ещё раз."
+)
 
 DIGEST_TOO_FEW_TEMPLATE = "Пока мало сообщений для сводки (нужно хотя бы {min})."
 DIGEST_EMPTY_AFTER_FILTER_TEXT = "После фильтрации не осталось сообщений для сводки."

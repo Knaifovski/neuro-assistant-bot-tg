@@ -13,6 +13,14 @@ from pathlib import Path
 from src.config import MediaConfig, MusicConfig
 from src.services.llm import LLMService
 from src.utils.errors import AppError
+from src.utils.texts import (
+    MUSIC_DOWNLOAD_FAILED_TEXT,
+    MUSIC_DOWNLOAD_FORBIDDEN_TEXT,
+    MUSIC_RATE_LIMITED_TEXT,
+    MUSIC_SEND_FAILED_TEXT,
+    MUSIC_TRACK_UNAVAILABLE_TEXT,
+    MUSIC_YOUTUBE_BLOCKED_TEXT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +66,29 @@ class MusicSearchError(MusicError):
 
 
 class MusicDownloadError(MusicError):
-    default_reason = "Нашёл, но скачать не смог. Попробуй другую формулировку."
+    default_reason = MUSIC_DOWNLOAD_FAILED_TEXT
+    retryable = True
+
+
+class MusicYouTubeBlocked(MusicDownloadError):
+    default_reason = MUSIC_YOUTUBE_BLOCKED_TEXT
+
+
+class MusicDownloadForbidden(MusicDownloadError):
+    default_reason = MUSIC_DOWNLOAD_FORBIDDEN_TEXT
+
+
+class MusicRateLimited(MusicDownloadError):
+    default_reason = MUSIC_RATE_LIMITED_TEXT
+
+
+class MusicTrackUnavailable(MusicDownloadError):
+    default_reason = MUSIC_TRACK_UNAVAILABLE_TEXT
+    retryable = False
+
+
+class MusicSendError(MusicError):
+    default_reason = MUSIC_SEND_FAILED_TEXT
 
 
 class MusicTooLarge(MusicError):
@@ -272,6 +302,48 @@ def _short_reason(text: str, limit: int = 200) -> str:
     return reason[:limit]
 
 
+_UNAVAILABLE_MARKERS: tuple[str, ...] = (
+    "video unavailable",
+    "private video",
+    "has been removed",
+    "account associated with this video has been terminated",
+    "no longer available",
+    "members-only",
+    "not available in your country",
+    "geo restricted",
+    "copyright",
+)
+
+
+def classify_download_failure(output_text: str, max_file_size_mb: int) -> MusicDownloadError:
+    """Превращает вывод yt-dlp в понятную пользователю ошибку."""
+
+    lowered = (output_text or "").casefold().replace("’", "'")
+    if (
+        "max-filesize" in lowered
+        or "larger than" in lowered
+        or "too large" in lowered
+    ):
+        return MusicTooLarge(max_file_size_mb)
+    if (
+        "not a bot" in lowered
+        or "sign in to confirm" in lowered
+        or "use --cookies" in lowered
+    ):
+        return MusicYouTubeBlocked()
+    if "http error 429" in lowered or "too many requests" in lowered:
+        return MusicRateLimited()
+    if (
+        "http error 403" in lowered
+        or "403: forbidden" in lowered
+        or "forbidden" in lowered
+    ):
+        return MusicDownloadForbidden()
+    if any(marker in lowered for marker in _UNAVAILABLE_MARKERS):
+        return MusicTrackUnavailable()
+    return MusicDownloadError()
+
+
 class MusicService:
     """Поиск и скачивание аудио через yt-dlp."""
 
@@ -434,34 +506,42 @@ class MusicService:
             (ScoredTrack(track, score_track(query, track)) for track in tracks),
             key=lambda item: (-item.score, item.track.title),
         )
-        limit = self._track_limit()
 
         if self._config.llm_rerank and llm_service is not None:
             candidates = [item.track for item in scored]
             try:
                 selected = await self._llm_select(query, candidates, llm_service)
                 if selected is not None:
-                    selected = selected[:limit]
-                    logger.info(
-                        "music_llm_selected",
-                        extra={"query": query, "selected": len(selected)},
-                    )
-                    return selected
+                    self._record_selection(query, "music_llm_selected", selected)
+                    if not selected:
+                        return []
+                    ranked = list(selected)
+                    selected_ids = {track.id for track in ranked}
+                    for item in scored:
+                        if item.track.id in selected_ids:
+                            continue
+                        if item.score < self._config.min_local_score:
+                            continue
+                        ranked.append(item.track)
+                        selected_ids.add(item.track.id)
+                    return ranked
             except Exception:
                 logger.warning("music_llm_rerank_failed", exc_info=True)
 
-        selected: list[MusicTrack] = []
-        for item in scored:
-            if item.score < self._config.min_local_score:
-                continue
-            selected.append(item.track)
-            if len(selected) >= limit:
-                break
+        selected = [
+            item.track
+            for item in scored
+            if item.score >= self._config.min_local_score
+        ]
+        self._record_selection(query, "music_local_selected", selected)
+        return selected
+
+    @staticmethod
+    def _record_selection(query: str, event: str, selected: list[MusicTrack]) -> None:
         logger.info(
-            "music_local_selected",
+            event,
             extra={"query": query, "selected": len(selected)},
         )
-        return selected
 
     async def _llm_select(
         self,
@@ -572,7 +652,7 @@ class MusicService:
         if not matched and had_invalid and matches:
             return None
         matched.sort(key=lambda item: -item[0])
-        return [track for _, track in matched[: self._track_limit()]]
+        return [track for _, track in matched]
 
     def _base_command(self) -> list[str]:
         command = [
@@ -638,6 +718,29 @@ class MusicService:
         return stdout.decode("utf-8", errors="replace")
 
     async def download(self, track: MusicTrack) -> DownloadedAudio:
+        attempts = max(1, self._config.download_attempts)
+        for attempt in range(1, attempts + 1):
+            try:
+                return await self._download_once(track)
+            except MusicError as exc:
+                if not getattr(exc, "retryable", False) or attempt >= attempts:
+                    raise
+                delay = self._config.download_retry_delay_sec * attempt
+                logger.info(
+                    "music_download_retrying",
+                    extra={
+                        "track_id": track.id,
+                        "attempt": attempt,
+                        "next_attempt": attempt + 1,
+                        "delay_sec": delay,
+                        "reason": exc.user_reason,
+                    },
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        raise MusicDownloadError()
+
+    async def _download_once(self, track: MusicTrack) -> DownloadedAudio:
         work_dir = self.temp_dir / uuid.uuid4().hex
         work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -647,8 +750,13 @@ class MusicService:
             free_bytes = 0
         if free_bytes and free_bytes < self._config.max_file_size_bytes + 128 * 1024 * 1024:
             shutil.rmtree(work_dir, ignore_errors=True)
-            logger.warning("music_download_low_disk", extra={"free_bytes": free_bytes})
-            raise MusicDownloadError()
+            logger.warning(
+                "music_download_low_disk",
+                extra={"track_id": track.id, "free_bytes": free_bytes},
+            )
+            error = MusicDownloadError()
+            error.retryable = False
+            raise error
 
         quality = self._config.audio_quality.strip()
         if quality[-1:] not in {"K", "k"}:
@@ -678,8 +786,13 @@ class MusicService:
             )
         except FileNotFoundError as exc:
             shutil.rmtree(work_dir, ignore_errors=True)
-            logger.error("ytdlp_not_found", extra={"path": self._media.ytdlp_path})
-            raise MusicDownloadError() from exc
+            logger.error(
+                "ytdlp_not_found",
+                extra={"path": self._media.ytdlp_path, "track_id": track.id},
+            )
+            error = MusicDownloadError()
+            error.retryable = False
+            raise error from exc
 
         try:
             output, _ = await asyncio.wait_for(
@@ -701,19 +814,23 @@ class MusicService:
         output_text = output.decode("utf-8", errors="replace")
         if process.returncode != 0:
             shutil.rmtree(work_dir, ignore_errors=True)
-            lowered = output_text.casefold()
-            if "max-filesize" in lowered or "larger than" in lowered or "too large" in lowered:
-                raise MusicTooLarge(self._config.max_file_size_mb)
+            error = classify_download_failure(output_text, self._config.max_file_size_mb)
+            if isinstance(error, MusicTooLarge):
+                raise error
             logger.warning(
                 "music_download_failed",
-                extra={"returncode": process.returncode, "output": output_text[-1500:]},
+                extra={
+                    "track_id": track.id,
+                    "returncode": process.returncode,
+                    "output": output_text[-1500:],
+                },
             )
-            raise MusicDownloadError()
+            raise error
 
         file_path = self._pick_audio_file(work_dir, audio_format)
         if file_path is None:
             shutil.rmtree(work_dir, ignore_errors=True)
-            logger.warning("music_audio_file_missing")
+            logger.warning("music_audio_file_missing", extra={"track_id": track.id})
             raise MusicDownloadError()
 
         size = file_path.stat().st_size
@@ -723,7 +840,12 @@ class MusicService:
 
         logger.info(
             "music_downloaded",
-            extra={"size_bytes": size, "format": audio_format, "file": file_path.name},
+            extra={
+                "track_id": track.id,
+                "size_bytes": size,
+                "format": audio_format,
+                "file": file_path.name,
+            },
         )
         return DownloadedAudio(
             path=file_path,
