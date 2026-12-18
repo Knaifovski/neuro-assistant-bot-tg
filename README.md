@@ -30,15 +30,18 @@
 - **Контекст** — до `context.buffer_size` сообщений на чат. Обычные сообщения живут
   `context.ttl_hours` (24 часа), последние `context.pinned_last_n` (10) закреплены и
   по TTL не удаляются. Очистка идёт при старте и раз в `context.cleanup_interval_minutes`.
-- **История для ответа** — по умолчанию `context.chat_history_mode: always`: последние
-  `context.context_window_messages` пользовательских сообщений подставляются в каждый
-  адресованный запрос, включая reply. Режим `trigger_or_reply` включает историю по фразам
-  из `context.chat_history_triggers` или в reply, `never` отключает её. История передаётся
+- **История для ответа** — по умолчанию `context.chat_history_mode: always`: в каждый
+  адресованный запрос, включая reply, подставляется горячее окно — сообщения за
+  последние `context.hot_window_minutes` (10 минут), не больше
+  `context.hot_max_messages` (30 штук) и `context.hot_max_chars` (6000 символов).
+  Режим `trigger_or_reply` включает историю по фразам из
+  `context.chat_history_triggers` или в reply, `never` отключает её. История передаётся
   одним блоком с авторами и инструкцией отвечать только на текущий запрос; текущий запрос
   и цитата reply тоже подписываются автором, а цитата бота помечается «это ты, бот».
   Последний ответ бота добавляется в историю, если
   `include_last_bot_message_in_history: true` (по умолчанию), даже при
-  `include_bot_messages_in_context: false`.
+  `include_bot_messages_in_context: false`. Дайджест использует холодную выборку
+  до `context.buffer_size` сообщений.
 - **Дайджест и саммари** — «что я пропустил?», «дайджест», «сводка чата»,
   «саммари по 50 сообщениям», «саммари за последние 300 сообщений». Бот отвечает reply
   на сообщение с триггером. Поддерживаются периоды «за сегодня/вчера/час/N часов/неделю»
@@ -214,7 +217,8 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 - `context.chat_history_mode` может быть `always` (по умолчанию), `trigger_or_reply` или
   `never`. При `trigger_or_reply` история включается по фразам из
   `context.chat_history_triggers` или в reply. При `always` список триггеров не нужен.
-  Окно `context.context_window_messages` считается по пользовательским сообщениям.
+  Горячее окно задают `hot_window_minutes`, `hot_max_messages`, `hot_max_chars`;
+  `context_window_messages` устарел и не используется обычным LLM.
 - `intent_router.dry_run: true` включает безопасный режим: роутер вызывается, решение
   пишется в лог (`intent_router_decision`), но действие не выполняется — сообщение уходит
   в обычный чат. Удобно смотреть, как классификатор ошибается.
@@ -435,9 +439,10 @@ python -m src.main
 
 Что стоит проверить в первую очередь:
 
-- **Устаревшие ключи:** `llm.history_messages` и `database.context_keep` принимаются,
-  но больше не влияют на работу. Используйте `context.context_window_messages` и
-  `context.buffer_size`. В логах будет предупреждение `deprecated_config_key`.
+- **Устаревшие ключи:** `llm.history_messages`, `database.context_keep` и
+  `context.context_window_messages` принимаются, но больше не влияют на работу.
+  Используйте `context.hot_window_minutes`, `context.hot_max_messages`,
+  `context.hot_max_chars` и `context.buffer_size`.
 - **Лимиты и промпты LLM:** ранние значения `short_char_limit: 200`,
   `max_output_tokens_short`, `persona_prompt`, `system_prompt`, `detailed_suffix`
   переопределяют новые дефолты — сверьте их с `config.example.yaml`.
@@ -449,6 +454,8 @@ python -m src.main
 - **История:** дефолт `context.chat_history_mode` изменён на `always` — история
   подставляется в каждый адресованный запрос, включая reply. Если в вашем `config.yaml`
   осталось `trigger_or_reply`, замените на `always`, иначе сохранится старое поведение.
+  Добавьте `context.hot_window_minutes: 10`, `hot_max_messages: 30` и
+  `hot_max_chars: 6000`; `context_window_messages` больше не влияет на обычный LLM.
 - **Триггеры истории:** в `context.chat_history_triggers` добавлены «на фото»,
   «на картинке», «на изображении» — они нужны только для режима `trigger_or_reply`.
 - **Музыка:** `music.delete_sent_after_sec: 0` отключает автоудаление сообщений с треками.

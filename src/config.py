@@ -414,6 +414,11 @@ class ContextConfig(BaseModel):
     pinned_last_n: int = Field(default=10, ge=0, le=10000)
     pinned_ttl_hours: int = Field(default=0, ge=0, le=8760)
     cleanup_interval_minutes: int = Field(default=60, ge=1, le=1440)
+    # Горячее окно контекста для обычного LLM.
+    hot_window_minutes: int = Field(default=10, ge=1, le=1440)
+    hot_max_messages: int = Field(default=30, ge=1, le=1000)
+    hot_max_chars: int = Field(default=6000, ge=100, le=100000)
+    # Устарело: оставлено для совместимости со старым config.yaml.
     context_window_messages: int = Field(default=10, ge=1, le=1000)
     chat_history_mode: Literal["always", "trigger_or_reply", "never"] = "always"
     chat_history_triggers: list[str] = Field(

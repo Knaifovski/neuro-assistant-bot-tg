@@ -140,7 +140,7 @@ async def main() -> None:
             "deprecated_config_key",
             extra={
                 "key": "llm.history_messages",
-                "replacement": "context.context_window_messages",
+                "replacement": "context.hot_max_messages",
             },
         )
     if "context_keep" in app_config.database.model_fields_set:

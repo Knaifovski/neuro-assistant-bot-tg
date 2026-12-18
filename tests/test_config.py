@@ -30,6 +30,9 @@ def test_load_example_config() -> None:
     assert config.context.buffer_size > 0
     assert config.context.pinned_last_n <= config.context.buffer_size
     assert config.context.chat_history_mode == "always"
+    assert config.context.hot_window_minutes == 10
+    assert config.context.hot_max_messages == 30
+    assert config.context.hot_max_chars == 6000
     assert config.context.chat_history_triggers
     assert config.context.include_last_bot_message_in_history is True
     assert config.digest.enabled

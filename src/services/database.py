@@ -369,6 +369,7 @@ class Database:
         limit: int,
         exclude_message_id: int | None = None,
         exclude_bots: bool = False,
+        since_ts: float | None = None,
     ) -> list[StoredMessage]:
         if limit <= 0:
             return []
@@ -379,6 +380,9 @@ class Database:
             params.append(exclude_message_id)
         if exclude_bots:
             sql += " AND is_bot = 0"
+        if since_ts is not None:
+            sql += " AND created_ts >= ?"
+            params.append(since_ts)
         sql += " ORDER BY created_ts DESC, id DESC LIMIT ?"
         params.append(limit)
 

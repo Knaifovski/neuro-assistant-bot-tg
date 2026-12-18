@@ -169,7 +169,7 @@ async def test_context_window_and_bot_filter(database: Database) -> None:
     )
 
     config = make_context_config(
-        context_window_messages=3,
+        hot_max_messages=3,
         include_last_bot_message_in_history=False,
     )
     service = ContextService(database, LLMConfig(), config)
@@ -193,10 +193,15 @@ async def test_get_history_includes_last_bot_message(database: Database) -> None
     await add(database, message_id=4, text="user 3", now=1003)
 
     config = make_context_config(
-        context_window_messages=2,
+        hot_max_messages=2,
         include_last_bot_message_in_history=True,
     )
-    service = ContextService(database, LLMConfig(), config)
+    service = ContextService(
+        database,
+        LLMConfig(),
+        config,
+        now_provider=lambda: 1003,
+    )
     history = await service.get_history(chat_id=100)
 
     assert [item.text for item in history] == ["bot answer", "user 2", "user 3"]
@@ -215,10 +220,15 @@ async def test_get_history_can_skip_last_bot_message(database: Database) -> None
     await add(database, message_id=3, text="user 2", now=1002)
 
     config = make_context_config(
-        context_window_messages=3,
+        hot_max_messages=3,
         include_last_bot_message_in_history=False,
     )
-    service = ContextService(database, LLMConfig(), config)
+    service = ContextService(
+        database,
+        LLMConfig(),
+        config,
+        now_provider=lambda: 1002,
+    )
     history = await service.get_history(chat_id=100)
 
     assert [item.text for item in history] == ["user 1", "user 2"]
@@ -465,14 +475,81 @@ def test_build_prompt_labels_current_author_and_bot_reply() -> None:
     assert "мой прошлый ответ" in content
 
 
-async def test_context_uses_context_window(database: Database) -> None:
+async def test_context_uses_hot_max_messages(database: Database) -> None:
     for index in range(5):
         await add(database, message_id=index, text=f"message {index}")
 
-    config = make_context_config(context_window_messages=2)
+    config = make_context_config(hot_max_messages=2)
     service = ContextService(database, LLMConfig(), config)
     history = await service.get_history(chat_id=100)
     assert [item.text for item in history] == ["message 3", "message 4"]
+
+
+async def test_hot_window_excludes_messages_older_than_10_minutes(
+    database: Database,
+) -> None:
+    await add(database, message_id=1, text="старое", now=1000)
+    await add(database, message_id=2, text="свежее", now=1700)
+
+    config = make_context_config(
+        hot_window_minutes=10,
+        include_last_bot_message_in_history=False,
+    )
+    service = ContextService(
+        database,
+        LLMConfig(),
+        config,
+        now_provider=lambda: 1700,
+    )
+    history = await service.get_history(chat_id=100)
+
+    assert [item.text for item in history] == ["свежее"]
+
+
+async def test_hot_window_limits_30_messages(database: Database) -> None:
+    for index in range(35):
+        await add(database, message_id=index, text=f"message {index}")
+
+    service = ContextService(database, LLMConfig(), make_context_config())
+    history = await service.get_history(chat_id=100)
+
+    assert len(history) == 30
+    assert history[0].text == "message 5"
+    assert history[-1].text == "message 34"
+
+
+def test_hot_max_chars_keeps_newest_history_lines() -> None:
+    from src.services.database import StoredMessage
+
+    config = LLMConfig(system_prompt="SYSTEM", persona_prompt="")
+    service = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=config,
+        context_config=ContextConfig(
+            hot_max_chars=100,
+            include_last_bot_message_in_history=False,
+        ),
+    )
+    history = [
+        StoredMessage(
+            role="user",
+            text="a" * 45,
+            user_id=1,
+            author_name="Иван",
+        ),
+        StoredMessage(
+            role="user",
+            text="b" * 45,
+            user_id=2,
+            author_name="Пётр",
+        ),
+    ]
+
+    prompt = service.build_messages(history=history, current_text="вопрос")
+    content = prompt.messages[-1]["content"]
+
+    assert "a" * 45 not in content
+    assert "b" * 45 in content
 
 
 async def test_migration_from_old_schema(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ llm:
   short_char_limit: 600
   detailed_char_limit: 1000
 
-  # Глубина истории задаётся в context.context_window_messages.
+  # Глубина истории задаётся в context.hot_window_minutes / hot_max_messages.
   max_input_chars: 4000
   max_history_chars: 1000
   max_replied_chars: 1000
@@ -172,7 +172,12 @@ context:
   pinned_ttl_hours: 0
   # Как часто удалять просроченные сообщения.
   cleanup_interval_minutes: 60
-  # Сколько последних сообщений подставлять в контекст LLM.
+  # Горячий контекст для обычного LLM: последние 10 минут, не больше 30 сообщений.
+  hot_window_minutes: 10
+  hot_max_messages: 30
+  # Общий лимит символов на блок истории в промпте (старые сообщения отбрасываются).
+  hot_max_chars: 6000
+  # Устарело: не используется для обычного LLM, оставлено для совместимости config.yaml.
   context_window_messages: 10
   # Когда включать историю для обычного LLM: always | trigger_or_reply | never
   chat_history_mode: always

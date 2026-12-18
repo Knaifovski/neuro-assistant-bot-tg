@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,9 +41,11 @@ class ContextService:
         summary_service: BotSummaryService | None = None,
         *,
         context_keep: int | None = None,
+        now_provider: Callable[[], float] | None = None,
     ) -> None:
         self._db = database
         self._config = config
+        self._now = now_provider or time.time
         if context_keep is not None or isinstance(context_config, int):
             # Совместимость со старым API: третий аргумент был размером буфера.
             keep = context_keep if context_keep is not None else int(context_config)
@@ -190,11 +194,15 @@ class ContextService:
         chat_id: int,
         exclude_message_id: int | None = None,
     ) -> list[StoredMessage]:
+        since_ts = self._now() - self._context.hot_window_minutes * 60
+        limit = self._context.hot_max_messages
+
         if self._context.include_bot_messages_in_context:
             history = await self._db.get_recent_messages(
                 chat_id,
-                limit=self._context.context_window_messages,
+                limit=limit,
                 exclude_message_id=exclude_message_id,
+                since_ts=since_ts,
             )
             if (
                 self._context.use_bot_summary_in_context
@@ -204,13 +212,14 @@ class ContextService:
                 history = await self._summaries.ensure_summaries(history)
             return history
 
-        # Окно считается по пользовательским сообщениям: фильтрация бота
-        # не должна уменьшать количество доступных сообщений чата.
+        # Горячее окно считается по пользовательским сообщениям: фильтрация
+        # бота не должна уменьшать количество доступных сообщений чата.
         history = await self._db.get_recent_messages(
             chat_id,
-            limit=self._context.context_window_messages,
+            limit=limit,
             exclude_message_id=exclude_message_id,
             exclude_bots=True,
+            since_ts=since_ts,
         )
         if self._context.include_last_bot_message_in_history:
             last_bot = await self._db.get_last_bot_message(
@@ -350,6 +359,8 @@ class ContextService:
                 f"{label}: {text[: self._config.max_history_chars]}"
             )
 
+        history_lines = self._trim_history_lines(history_lines)
+
         if history_lines:
             system_prompt = f"{system_prompt}\n\n{_HISTORY_INSTRUCTION}"
         if history_lines or replied_text or current_author or replied_author:
@@ -393,6 +404,27 @@ class ContextService:
             ],
             detailed=detailed,
         )
+
+    def _trim_history_lines(self, lines: list[str]) -> list[str]:
+        """Оставляет самые свежие строки в пределах общего лимита символов."""
+
+        budget = self._context.hot_max_chars
+        if not lines or budget <= 0:
+            return []
+        kept: list[str] = []
+        total = 0
+        for line in reversed(lines):
+            extra = len(line) + (1 if kept else 0)
+            if total + extra <= budget:
+                kept.append(line)
+                total += extra
+            elif not kept:
+                kept.append(line[:budget])
+                break
+            else:
+                break
+        kept.reverse()
+        return kept
 
     @staticmethod
     def messages_to_json(messages: list[dict[str, str]]) -> str:
