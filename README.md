@@ -194,7 +194,7 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 |---|---|
 | `llm` | DeepSeek API, модель, таймаут, лимиты, имя и прозвища бота, `persona_prompt`, системный промпт, `detailed_suffix` |
 | `vision` | распознавание стикеров, GIF, фото и картинок: `deepseek-flash`, промпт, лимиты изображения/кадра, `detail` |
-| `media` | лимит 50 МБ, таймауты, максимальная высота, `temp_dir`, `cookies_file`, JS-runtime, доп. аргументы yt-dlp |
+| `media` | лимит 50 МБ, таймауты, максимальная высота, `temp_dir`, `cookies_file`, JS-runtime, доп. аргументы yt-dlp, приоритет языков аудиодорожки |
 | `web` | чтение страниц: таймаут, размер HTML, лимит текста в промпт, редиректы, User-Agent |
 | `music` | триггеры, поиск/дедупликация/ранжирование, один лучший трек, mp3 192 kbps, лимиты и автоудаление |
 | `context` | `buffer_size`, TTL, pinned, окно контекста, `chat_history_mode/triggers`, флаги сообщений бота |
@@ -214,6 +214,10 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 - Если меняете `health.port`, обновите URL в `healthcheck` в `docker-compose.yml`.
 - `media.temp_dir` очищается при старте, поэтому не может быть корнем, текущим или домашним
   каталогом, их родителем или пересекаться с каталогами `database.path` и `logging.dir`.
+- `media.preferred_audio_languages` (по умолчанию `["ru"]`) задаёт приоритет аудиодорожек:
+  оригинал → языки из списка по порядку → дорожка по умолчанию → остальные → descriptive.
+  Если оригинальной дорожки нет, бот выберет предпочитаемый язык; пустой список отключает
+  предпочтение языка.
 - `context.chat_history_mode` может быть `always` (по умолчанию), `trigger_or_reply` или
   `never`. При `trigger_or_reply` история включается по фразам из
   `context.chat_history_triggers` или в reply. При `always` список триггеров не нужен.
@@ -462,7 +466,9 @@ python -m src.main
   `music.download_attempts` (по умолчанию 3) и `music.download_retry_delay_sec`
   (по умолчанию 2) задают число попыток и паузу при временных ошибках YouTube.
 - **Медиа:** `media.temp_dir` не должен быть корнем, текущим/домашним каталогом или
-  пересекаться с `data`/`logs`.
+  пересекаться с `data`/`logs`. Ключ `media.preferred_audio_languages` можно не добавлять:
+  по умолчанию используется `["ru"]`; укажите свои коды языков (например, `["en"]`), чтобы
+  менять приоритет после оригинальной дорожки.
 - **БД:** таблица `messages` мигрирует автоматически — добавятся `is_bot`, `author_name`,
   `summary`, `is_pinned`, `created_ts`. Старые строки не теряются, но при первом старте
   бот пересчитывает закреплённые сообщения (`context.pinned_last_n`) и удаляет всё,

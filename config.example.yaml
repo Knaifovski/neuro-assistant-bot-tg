@@ -88,6 +88,11 @@ media:
   # Дополнительные аргументы yt-dlp (список строк).
   extra_args: []
 
+  # Приоритет аудиодорожки: оригинал → языки из списка → default →
+  # остальные → descriptive. Коды языков как в YouTube (ru, en, uk, ...).
+  preferred_audio_languages:
+    - ru
+
 web:
   enabled: true
   timeout_seconds: 20

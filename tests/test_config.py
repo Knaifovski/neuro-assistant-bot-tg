@@ -93,6 +93,31 @@ def test_invalid_period_pattern_is_rejected(tmp_path: Path) -> None:
         load_config(path)
 
 
+def test_preferred_audio_languages_default_and_normalized(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("", encoding="utf-8")
+    config = load_config(path)
+    assert config.media.preferred_audio_languages == ["ru"]
+
+    path.write_text(
+        "media:\n  preferred_audio_languages: [' RU ', 'en_US']\n",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.media.preferred_audio_languages == ["ru", "en-us"]
+
+
+def test_empty_preferred_audio_language_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "media:\n  preferred_audio_languages: ['ru', '  ']\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="preferred_audio_languages"):
+        load_config(path)
+
+
 @pytest.mark.parametrize("temp_dir", [".", "..", "data", "logs"])
 def test_unsafe_temp_dir_is_rejected(tmp_path: Path, temp_dir: str) -> None:
     path = tmp_path / "config.yaml"

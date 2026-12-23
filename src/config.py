@@ -184,6 +184,20 @@ class MediaConfig(BaseModel):
     cookies_file: Path | None = None
     js_runtimes: str = ""
     extra_args: list[str] = Field(default_factory=list)
+    preferred_audio_languages: list[str] = Field(default_factory=lambda: ["ru"])
+
+    @field_validator("preferred_audio_languages")
+    @classmethod
+    def _validate_preferred_audio_languages(cls, value: list[str]) -> list[str]:
+        result: list[str] = []
+        for item in value:
+            code = item.strip().lower().replace("_", "-")
+            if not code:
+                raise ValueError(
+                    "media.preferred_audio_languages должен содержать непустые коды языков"
+                )
+            result.append(code)
+        return result
 
     @field_validator("cookies_file", mode="before")
     @classmethod

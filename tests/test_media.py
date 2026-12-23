@@ -116,6 +116,205 @@ def test_select_format_uses_fallback_for_unknown_metadata() -> None:
     assert selection.estimated_size is None
 
 
+def test_select_format_prefers_original_audio_over_dub() -> None:
+    info = {
+        "language": "ru",
+        "formats": [
+            {"format_id": "v720", "url": "u", "vcodec": "h264", "acodec": "none", "height": 720, "filesize": 40 * MB},
+            {
+                "format_id": "a_en",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "aac",
+                "ext": "m4a",
+                "abr": 192,
+                "filesize": 6 * MB,
+                "language": "en",
+                "language_preference": -1,
+                "format_note": "English (auto-dubbed)",
+            },
+            {
+                "format_id": "a_ru",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "opus",
+                "ext": "webm",
+                "abr": 96,
+                "filesize": 4 * MB,
+                "language": "ru",
+                "language_preference": 10,
+                "format_note": "Russian (original)",
+            },
+        ],
+    }
+
+    selection = select_format(info, max_height=720, max_bytes=50 * MB)
+    assert selection.selector == "v720+a_ru"
+    assert selection.audio is not None
+    assert selection.audio["format_id"] == "a_ru"
+
+
+def test_select_format_detects_original_by_video_language_without_preference() -> None:
+    info = {
+        "language": "ru",
+        "formats": [
+            {"format_id": "v360", "url": "u", "vcodec": "h264", "acodec": "none", "height": 360, "filesize": 10 * MB},
+            {
+                "format_id": "a_en",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "aac",
+                "ext": "m4a",
+                "abr": 192,
+                "language": "en",
+            },
+            {
+                "format_id": "a_ru",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "opus",
+                "ext": "webm",
+                "abr": 96,
+                "language": "ru-RU",
+            },
+        ],
+    }
+
+    selection = select_format(info, max_height=720, max_bytes=50 * MB)
+    assert selection.selector == "v360+a_ru"
+
+
+def test_select_format_prefers_configured_language_after_original() -> None:
+    formats = [
+        {"format_id": "v360", "url": "u", "vcodec": "h264", "acodec": "none", "height": 360, "filesize": 10 * MB},
+        {
+            "format_id": "a_en",
+            "url": "u",
+            "vcodec": "none",
+            "acodec": "aac",
+            "ext": "m4a",
+            "abr": 192,
+            "language": "en",
+            "language_preference": 5,
+        },
+        {
+            "format_id": "a_ru",
+            "url": "u",
+            "vcodec": "none",
+            "acodec": "opus",
+            "ext": "webm",
+            "abr": 96,
+            "language": "ru",
+            "language_preference": -1,
+        },
+        {
+            "format_id": "a_fr",
+            "url": "u",
+            "vcodec": "none",
+            "acodec": "opus",
+            "ext": "webm",
+            "abr": 96,
+            "language": "fr",
+            "language_preference": -1,
+        },
+    ]
+    info = {"formats": formats}
+
+    default_selection = select_format(info, max_height=720, max_bytes=50 * MB)
+    assert default_selection.selector == "v360+a_ru"
+
+    french_selection = select_format(
+        info,
+        max_height=720,
+        max_bytes=50 * MB,
+        preferred_audio_languages=["fr"],
+    )
+    assert french_selection.selector == "v360+a_fr"
+
+    no_preference_selection = select_format(
+        info,
+        max_height=720,
+        max_bytes=50 * MB,
+        preferred_audio_languages=[],
+    )
+    assert no_preference_selection.selector == "v360+a_en"
+
+
+def test_select_format_ranks_descriptive_audio_last() -> None:
+    info = {
+        "formats": [
+            {"format_id": "v360", "url": "u", "vcodec": "h264", "acodec": "none", "height": 360, "filesize": 10 * MB},
+            {
+                "format_id": "a_ru_desc",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "opus",
+                "ext": "webm",
+                "language": "ru-desc",
+                "language_preference": -10,
+                "format_note": "Russian descriptive",
+            },
+            {
+                "format_id": "a_en",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "aac",
+                "ext": "m4a",
+                "language": "en",
+                "language_preference": -1,
+            },
+        ],
+    }
+
+    selection = select_format(
+        info,
+        max_height=720,
+        max_bytes=50 * MB,
+        preferred_audio_languages=["ru"],
+    )
+    assert selection.selector == "v360+a_en"
+
+
+def test_select_format_avoids_combined_dub_when_original_audio_exists() -> None:
+    info = {
+        "language": "ru",
+        "formats": [
+            {
+                "format_id": "c360",
+                "url": "u",
+                "vcodec": "h264",
+                "acodec": "aac",
+                "height": 360,
+                "filesize": 20 * MB,
+                "language": "en",
+                "language_preference": -1,
+            },
+            {"format_id": "v360", "url": "u", "vcodec": "h264", "acodec": "none", "height": 360, "filesize": 10 * MB},
+            {
+                "format_id": "a_ru",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "opus",
+                "ext": "webm",
+                "language": "ru",
+                "language_preference": 10,
+            },
+            {
+                "format_id": "a_en",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "aac",
+                "ext": "m4a",
+                "language": "en",
+                "language_preference": -1,
+            },
+        ],
+    }
+
+    selection = select_format(info, max_height=720, max_bytes=50 * MB)
+    assert selection.selector == "v360+a_ru"
+
+
 def test_parse_probe_output_playlist_and_invalid() -> None:
     raw = '{"_type":"playlist","entries":[{"id":"1","title":"first"}]}'
     parsed = MediaService._parse_probe_output(raw)

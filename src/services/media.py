@@ -6,7 +6,7 @@ import logging
 import re
 import shutil
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -124,14 +124,98 @@ def _is_combined(fmt: dict[str, Any]) -> bool:
     return _is_video(fmt) and fmt.get("acodec") not in (None, "", "none")
 
 
-def _best_audio(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _normalize_language(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    code = value.strip().lower().replace("_", "-")
+    return code.split("-", 1)[0] if code else ""
+
+
+def _format_note(fmt: dict[str, Any]) -> str:
+    value = fmt.get("format_note")
+    return str(value).lower() if isinstance(value, str) else ""
+
+
+def _language_preference(fmt: dict[str, Any]) -> float | None:
+    value = fmt.get("language_preference")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _is_descriptive_audio(fmt: dict[str, Any]) -> bool:
+    preference = _language_preference(fmt)
+    if preference is not None and preference <= -10:
+        return True
+    if "descriptive" in _format_note(fmt):
+        return True
+    language = fmt.get("language")
+    return isinstance(language, str) and language.strip().lower().endswith("-desc")
+
+
+def _is_original_audio(fmt: dict[str, Any], info: dict[str, Any]) -> bool:
+    preference = _language_preference(fmt)
+    if preference is not None and preference >= 10:
+        return True
+    if "original" in _format_note(fmt):
+        return True
+    if preference is not None:
+        return False
+    video_language = _normalize_language(info.get("language"))
+    audio_language = _normalize_language(fmt.get("language"))
+    return bool(video_language) and video_language == audio_language
+
+
+def _preferred_language_index(
+    fmt: dict[str, Any], preferred_languages: Sequence[str]
+) -> int | None:
+    audio_language = _normalize_language(fmt.get("language"))
+    if not audio_language:
+        return None
+    for index, preferred in enumerate(preferred_languages):
+        if audio_language == _normalize_language(preferred):
+            return index
+    return None
+
+
+def _audio_language_rank(
+    fmt: dict[str, Any],
+    info: dict[str, Any],
+    preferred_languages: Sequence[str],
+) -> tuple[int, int]:
+    """Приоритет дорожки: original > preferred > default > others > descriptive."""
+    if _is_descriptive_audio(fmt):
+        return (0, 0)
+    if _is_original_audio(fmt, info):
+        return (4, 0)
+    preferred_index = _preferred_language_index(fmt, preferred_languages)
+    if preferred_index is not None:
+        return (3, -preferred_index)
+    preference = _language_preference(fmt)
+    if (preference is not None and preference >= 5) or "(default)" in _format_note(fmt):
+        return (2, 0)
+    return (1, int(preference) if preference is not None else -1)
+
+
+def _best_audio(
+    formats: list[dict[str, Any]],
+    info: dict[str, Any],
+    preferred_languages: Sequence[str],
+) -> dict[str, Any] | None:
     audios = [fmt for fmt in formats if _is_audio_only(fmt)]
     if not audios:
         return None
 
-    def score(fmt: dict[str, Any]) -> tuple[int, float, int]:
+    def score(
+        fmt: dict[str, Any],
+    ) -> tuple[tuple[int, int], int, float, int]:
         ext = str(fmt.get("ext", "")).lower()
-        return (1 if ext in {"m4a", "mp4"} else 0, _tbr(fmt), _format_size(fmt) or 0)
+        return (
+            _audio_language_rank(fmt, info, preferred_languages),
+            1 if ext in {"m4a", "mp4"} else 0,
+            _tbr(fmt),
+            _format_size(fmt) or 0,
+        )
 
     return max(audios, key=score)
 
@@ -157,6 +241,7 @@ def select_format(
     *,
     max_height: int,
     max_bytes: int,
+    preferred_audio_languages: Sequence[str] = ("ru",),
 ) -> FormatSelection:
     """Подбирает формат до скачивания, чтобы отсечь заведомо большие видео."""
 
@@ -179,24 +264,32 @@ def select_format(
         # фактический размер проверит --max-filesize и пост-проверка.
         return FormatSelection(_fallback_selector(max_height), None, None, None)
 
-    audio = _best_audio(formats)
+    audio = _best_audio(formats, info, preferred_audio_languages)
     audio_size = _format_size(audio) if audio is not None else 0
     if audio is not None and audio_size is None:
         audio_size = _AUDIO_ESTIMATE_BYTES
+    audio_rank = (
+        _audio_language_rank(audio, info, preferred_audio_languages)
+        if audio is not None
+        else (1, -1)
+    )
 
-    candidates: list[tuple[dict[str, Any], int | None, bool]] = []
+    candidates: list[tuple[dict[str, Any], int | None, bool, tuple[int, int]]] = []
     for fmt in videos:
         combined = _is_combined(fmt)
         video_size = _format_size(fmt)
         if combined:
             total = video_size
+            rank = _audio_language_rank(fmt, info, preferred_audio_languages)
         elif audio is None:
             continue
         elif video_size is not None:
             total = video_size + audio_size
+            rank = audio_rank
         else:
             total = None
-        candidates.append((fmt, total, combined))
+            rank = audio_rank
+        candidates.append((fmt, total, combined, rank))
 
     if not candidates:
         return FormatSelection(_fallback_selector(max_height), None, None, None)
@@ -205,17 +298,23 @@ def select_format(
     fitting = [item for item in known if item[1] is not None and item[1] <= max_bytes]
 
     if fitting:
-        chosen = max(fitting, key=lambda item: (_height(item[0]), _tbr(item[0])))
+        chosen = max(
+            fitting,
+            key=lambda item: (item[3], _height(item[0]), _tbr(item[0])),
+        )
     else:
         unknown = [item for item in candidates if item[1] is None]
         if unknown:
-            chosen = max(unknown, key=lambda item: (_height(item[0]), _tbr(item[0])))
+            chosen = max(
+                unknown,
+                key=lambda item: (item[3], _height(item[0]), _tbr(item[0])),
+            )
         else:
             raise MediaTooLargeError(
                 f"видео больше {max_bytes // (1024 * 1024)} МБ"
             )
 
-    video_fmt, estimated_size, combined = chosen
+    video_fmt, estimated_size, combined, _ = chosen
     format_id = str(video_fmt.get("format_id") or "")
     if not format_id:
         return FormatSelection(_fallback_selector(max_height), video_fmt, audio, estimated_size)
@@ -428,6 +527,7 @@ class MediaService:
             info,
             max_height=self._config.max_height,
             max_bytes=self._config.max_file_size_bytes,
+            preferred_audio_languages=self._config.preferred_audio_languages,
         )
 
         title_raw = info.get("title") or info.get("description") or "Видео"
