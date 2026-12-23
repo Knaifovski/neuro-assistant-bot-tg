@@ -41,6 +41,7 @@ class ContextMiddleware(BaseMiddleware):
                         message_id=event.message_id,
                         user_id=event.from_user.id if event.from_user else None,
                         text=text,
+                        thread_id=getattr(event, "message_thread_id", None),
                         author_name=message_author_name(event),
                     )
                 except Exception:

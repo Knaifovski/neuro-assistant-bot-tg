@@ -262,12 +262,14 @@ async def _store_assistant_safe(
     chat_id: int,
     message_id: int | None,
     text: str,
+    thread_id: int | None = None,
 ) -> None:
     try:
         await context_service.store_assistant(
             chat_id=chat_id,
             message_id=message_id,
             text=text,
+            thread_id=thread_id,
         )
     except Exception:
         logger.exception("assistant_context_store_failed", extra={"chat_id": chat_id})
@@ -380,6 +382,7 @@ async def _handle_music(
                     chat_id=message.chat.id,
                     message_id=sent.message_id,
                     text=f"[Аудио: {track.title[:300]}]",
+                    thread_id=getattr(message, "message_thread_id", None),
                 )
                 await _schedule_deletion_safe(
                     db,
@@ -614,6 +617,7 @@ async def _store_vision_description(
             user_id=message.from_user.id if message.from_user else None,
             caption=message.caption,
             description=description,
+            thread_id=getattr(message, "message_thread_id", None),
             author_name=message_author_name(message),
         )
     except Exception:
@@ -824,6 +828,7 @@ async def _handle_llm(
             if include_history:
                 history = await context_service.get_history(
                     chat_id=message.chat.id,
+                    thread_id=getattr(message, "message_thread_id", None),
                     exclude_message_id=message.message_id,
                 )
             if detailed:
@@ -845,6 +850,7 @@ async def _handle_llm(
                     chat_id=message.chat.id,
                     message_id=sent.message_id,
                     text=answer,
+                    thread_id=getattr(message, "message_thread_id", None),
                 )
                 return
 
@@ -885,6 +891,7 @@ async def _handle_llm(
                 chat_id=message.chat.id,
                 message_id=sent.message_id,
                 text=answer,
+                thread_id=getattr(message, "message_thread_id", None),
             )
             logger.info(
                 "llm_short_answer_sent",
@@ -916,6 +923,7 @@ async def _handle_digest(
         async with typing_indicator(message.bot, message.chat.id):
             answer = await digest_service.build(
                 chat_id=message.chat.id,
+                thread_id=getattr(message, "message_thread_id", None),
                 request=request,
                 exclude_message_id=message.message_id,
             )
@@ -925,6 +933,7 @@ async def _handle_digest(
             chat_id=message.chat.id,
             message_id=sent.message_id if sent is not None else None,
             text=answer,
+            thread_id=getattr(message, "message_thread_id", None),
         )
         logger.info(
             "digest_sent",
@@ -954,6 +963,7 @@ async def _reply_help(message: Message, context_service: ContextService) -> None
         chat_id=message.chat.id,
         message_id=sent.message_id if sent is not None else None,
         text=HELP_TEXT,
+        thread_id=getattr(message, "message_thread_id", None),
     )
 
 
@@ -966,6 +976,7 @@ async def _classify_digest_intent(
     history = await context_service.get_recent_user_texts(
         chat_id=message.chat.id,
         limit=intent_router.context_messages,
+        thread_id=getattr(message, "message_thread_id", None),
         exclude_message_id=message.message_id,
     )
     return await intent_router.classify(
@@ -1041,6 +1052,7 @@ async def _handle_media(
                 chat_id=message.chat.id,
                 message_id=sent.message_id,
                 text=f"[Видео: {caption[:300]}]",
+                thread_id=getattr(message, "message_thread_id", None),
             )
         try:
             await status.delete()

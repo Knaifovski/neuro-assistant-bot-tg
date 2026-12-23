@@ -13,6 +13,7 @@ _BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL,
+    thread_id INTEGER,
     message_id INTEGER,
     user_id INTEGER,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
@@ -51,6 +52,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_chat_id
 CREATE INDEX IF NOT EXISTS idx_messages_chat_created
     ON messages (chat_id, created_ts);
 
+CREATE INDEX IF NOT EXISTS idx_messages_chat_thread
+    ON messages (chat_id, thread_id, id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_messages_cleanup
     ON messages (is_pinned, created_ts);
 
@@ -64,6 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_deletions_due
 _MESSAGE_COLUMNS = (
     "id",
     "chat_id",
+    "thread_id",
     "message_id",
     "user_id",
     "role",
@@ -97,6 +102,7 @@ class StoredMessage:
     message_id: int | None = None
     id: int = 0
     chat_id: int | None = None
+    thread_id: int | None = None
     is_bot: bool = False
     author_name: str | None = None
     summary: str | None = None
@@ -160,6 +166,7 @@ class Database:
         columns = {row["name"] for row in rows}
 
         additions = {
+            "thread_id": "thread_id INTEGER",
             "is_bot": "is_bot INTEGER NOT NULL DEFAULT 0",
             "author_name": "author_name TEXT",
             "summary": "summary TEXT",
@@ -192,10 +199,22 @@ class Database:
         return self._conn
 
     @staticmethod
+    def _add_thread_filter(
+        sql: str,
+        params: list[object],
+        thread_id: int | None,
+    ) -> tuple[str, list[object]]:
+        if thread_id is None:
+            return f"{sql} AND thread_id IS NULL", params
+        params.append(thread_id)
+        return f"{sql} AND thread_id = ?", params
+
+    @staticmethod
     def _row_to_message(row: aiosqlite.Row) -> StoredMessage:
         return StoredMessage(
             id=row["id"],
             chat_id=row["chat_id"],
+            thread_id=row["thread_id"],
             message_id=row["message_id"],
             user_id=row["user_id"],
             role=row["role"],
@@ -283,6 +302,7 @@ class Database:
         user_id: int | None,
         role: str,
         text: str,
+        thread_id: int | None = None,
         is_bot: bool | None = None,
         author_name: str | None = None,
         summary: str | None = None,
@@ -308,12 +328,13 @@ class Database:
             cursor = await conn.execute(
                 """
                 INSERT INTO messages
-                    (chat_id, message_id, user_id, role, is_bot, author_name,
-                     text, summary, is_pinned, created_at, created_ts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    (chat_id, thread_id, message_id, user_id, role, is_bot,
+                     author_name, text, summary, is_pinned, created_at, created_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     chat_id,
+                    thread_id,
                     message_id,
                     user_id,
                     role,
@@ -367,6 +388,7 @@ class Database:
         chat_id: int,
         *,
         limit: int,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
         exclude_bots: bool = False,
         since_ts: float | None = None,
@@ -375,6 +397,7 @@ class Database:
             return []
         sql = f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages WHERE chat_id = ?"
         params: list[object] = [chat_id]
+        sql, params = self._add_thread_filter(sql, params, thread_id)
         if exclude_message_id is not None:
             sql += " AND (message_id IS NULL OR message_id != ?)"
             params.append(exclude_message_id)
@@ -399,6 +422,7 @@ class Database:
         chat_id: int,
         *,
         limit: int,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> list[StoredMessage]:
         """Совместимый alias для старого кода и тестов."""
@@ -406,6 +430,7 @@ class Database:
         return await self.get_recent_messages(
             chat_id,
             limit=limit,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
 
@@ -413,6 +438,7 @@ class Database:
         self,
         chat_id: int,
         *,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> StoredMessage | None:
         sql = (
@@ -420,6 +446,7 @@ class Database:
             "WHERE chat_id = ? AND is_bot = 1"
         )
         params: list[object] = [chat_id]
+        sql, params = self._add_thread_filter(sql, params, thread_id)
         if exclude_message_id is not None:
             sql += " AND (message_id IS NULL OR message_id != ?)"
             params.append(exclude_message_id)
@@ -439,6 +466,7 @@ class Database:
         since_ts: float,
         until_ts: float | None = None,
         limit: int = 300,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> list[StoredMessage]:
         if limit <= 0:
@@ -448,6 +476,7 @@ class Database:
             "WHERE chat_id = ? AND created_ts >= ?"
         )
         params: list[object] = [chat_id, since_ts]
+        sql, params = self._add_thread_filter(sql, params, thread_id)
         if until_ts is not None:
             sql += " AND created_ts < ?"
             params.append(until_ts)
@@ -471,10 +500,12 @@ class Database:
         *,
         since_ts: float | None = None,
         until_ts: float | None = None,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> int:
         sql = "SELECT COUNT(*) AS total FROM messages WHERE chat_id = ?"
         params: list[object] = [chat_id]
+        sql, params = self._add_thread_filter(sql, params, thread_id)
         if since_ts is not None:
             sql += " AND created_ts >= ?"
             params.append(since_ts)

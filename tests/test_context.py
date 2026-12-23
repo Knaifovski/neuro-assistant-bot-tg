@@ -38,6 +38,7 @@ async def add(
     *,
     text: str,
     chat_id: int = 100,
+    thread_id: int | None = None,
     message_id: int | None = None,
     role: str = "user",
     is_bot: bool = False,
@@ -54,6 +55,7 @@ async def add(
         user_id=None if is_bot else 1,
         role=role,
         text=text,
+        thread_id=thread_id,
         is_bot=is_bot,
         author_name=author_name,
         buffer_size=buffer_size,
@@ -485,6 +487,31 @@ async def test_context_uses_hot_max_messages(database: Database) -> None:
     assert [item.text for item in history] == ["message 3", "message 4"]
 
 
+async def test_topics_are_isolated_in_db_and_context(database: Database) -> None:
+    await add(database, thread_id=10, message_id=1, text="из общения")
+    await add(database, thread_id=20, message_id=2, text="из мемов")
+    await add(
+        database,
+        thread_id=20,
+        message_id=3,
+        text="ответ бота в мемах",
+        role="assistant",
+        is_bot=True,
+    )
+
+    service = ContextService(database, LLMConfig(), make_context_config())
+
+    assert [item.text for item in await service.get_history(chat_id=100, thread_id=10)] == [
+        "из общения"
+    ]
+    history_memes = await service.get_history(chat_id=100, thread_id=20)
+    assert [item.text for item in history_memes] == [
+        "из мемов",
+        "ответ бота в мемах",
+    ]
+    assert await service.get_history(chat_id=100, thread_id=None) == []
+
+
 async def test_hot_window_excludes_messages_older_than_10_minutes(
     database: Database,
 ) -> None:
@@ -589,6 +616,7 @@ async def test_migration_from_old_schema(tmp_path: Path) -> None:
         messages = await db.get_recent_messages(100, limit=10)
         assert [item.text for item in messages] == ["старое", "ответ"]
         assert messages[0].created_ts > 0
+        assert messages[0].thread_id is None
         assert messages[1].is_bot is True
     finally:
         await db.close()

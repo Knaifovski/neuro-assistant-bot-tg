@@ -53,7 +53,8 @@
 - `config.yaml` → pydantic-модели; у конфиг-моделей `extra="forbid"`.
 - Новый ключ YAML без поля в модели ломает запуск.
 - Новый env-параметр: `EnvSettings` + `.env.example` + README.
-- SQLite: `data/bot.db`, `src/services/database.py`.
+- SQLite: `data/bot.db`, `src/services/database.py`; сообщения привязаны к
+  `(chat_id, thread_id)`, `thread_id` берётся из `message.message_thread_id`.
 - Очистка и удаление: фоновые циклы в `src/main.py`.
 - HTTP `/health`: `health.host` / `health.port`, `src/services/health.py`;
   при `status: "degraded"` тоже возвращает 200.

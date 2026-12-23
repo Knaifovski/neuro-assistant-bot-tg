@@ -410,6 +410,7 @@ class DigestService:
         *,
         chat_id: int,
         request: DigestRequest,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> str:
         if request.count_error and self._config.summary_by_count_enabled:
@@ -421,6 +422,7 @@ class DigestService:
         ):
             return await self._build_by_count(
                 chat_id=chat_id,
+                thread_id=thread_id,
                 count=request.count,
                 exclude_message_id=exclude_message_id,
             )
@@ -428,12 +430,14 @@ class DigestService:
         if request.period is not None:
             return await self._build_by_period(
                 chat_id=chat_id,
+                thread_id=thread_id,
                 period=request.period,
                 exclude_message_id=exclude_message_id,
             )
 
         return await self._build_burst(
             chat_id=chat_id,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
 
@@ -441,6 +445,7 @@ class DigestService:
         self,
         *,
         chat_id: int,
+        thread_id: int | None,
         count: int,
         exclude_message_id: int | None,
     ) -> str:
@@ -450,6 +455,7 @@ class DigestService:
 
         actual = await self._db.count_messages(
             chat_id,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
         if actual < minimum:
@@ -467,6 +473,7 @@ class DigestService:
         messages = await self._db.get_recent_messages(
             chat_id,
             limit=limit,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
         selected = self._filter_bot(messages)
@@ -488,6 +495,7 @@ class DigestService:
         self,
         *,
         chat_id: int,
+        thread_id: int | None,
         period: DigestPeriod,
         exclude_message_id: int | None,
     ) -> str:
@@ -502,6 +510,7 @@ class DigestService:
         minimum = self._config.min_messages_for_summary
         actual = await self._db.count_messages(
             chat_id,
+            thread_id=thread_id,
             since_ts=period.start_ts,
             until_ts=period.end_ts,
             exclude_message_id=exclude_message_id,
@@ -518,6 +527,7 @@ class DigestService:
             since_ts=period.start_ts,
             until_ts=period.end_ts,
             limit=self._context.buffer_size,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
         selected = self._filter_bot(messages)
@@ -530,12 +540,14 @@ class DigestService:
         self,
         *,
         chat_id: int,
+        thread_id: int | None,
         exclude_message_id: int | None,
     ) -> str:
         minimum = self._config.min_messages_for_summary
         messages = await self._db.get_recent_messages(
             chat_id,
             limit=self._context.buffer_size,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
         if len(messages) < minimum:

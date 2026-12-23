@@ -68,6 +68,7 @@ class ContextService:
         message_id: int | None,
         user_id: int | None,
         text: str,
+        thread_id: int | None = None,
         author_name: str | None = None,
     ) -> int | None:
         text = text.strip()
@@ -78,6 +79,7 @@ class ContextService:
             message_id=message_id,
             user_id=user_id,
             role="user",
+            thread_id=thread_id,
             text=text[: self._config.max_input_chars],
             is_bot=False,
             author_name=author_name,
@@ -95,6 +97,7 @@ class ContextService:
         user_id: int | None,
         caption: str | None,
         description: str,
+        thread_id: int | None = None,
         author_name: str | None = None,
     ) -> int | None:
         """Сохраняет описание картинки в историю, дополняя существующую подпись."""
@@ -119,6 +122,7 @@ class ContextService:
             message_id=message_id,
             user_id=user_id,
             text=text,
+            thread_id=thread_id,
             author_name=author_name,
         )
 
@@ -128,6 +132,7 @@ class ContextService:
         chat_id: int,
         message_id: int | None,
         text: str,
+        thread_id: int | None = None,
     ) -> int | None:
         text = text.strip()
         if not text:
@@ -137,6 +142,7 @@ class ContextService:
             message_id=message_id,
             user_id=None,
             role="assistant",
+            thread_id=thread_id,
             text=text[: self._config.max_input_chars],
             is_bot=True,
             author_name=self._config.assistant_name,
@@ -192,6 +198,7 @@ class ContextService:
         self,
         *,
         chat_id: int,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> list[StoredMessage]:
         since_ts = self._now() - self._context.hot_window_minutes * 60
@@ -201,6 +208,7 @@ class ContextService:
             history = await self._db.get_recent_messages(
                 chat_id,
                 limit=limit,
+                thread_id=thread_id,
                 exclude_message_id=exclude_message_id,
                 since_ts=since_ts,
             )
@@ -217,6 +225,7 @@ class ContextService:
         history = await self._db.get_recent_messages(
             chat_id,
             limit=limit,
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
             exclude_bots=True,
             since_ts=since_ts,
@@ -224,6 +233,7 @@ class ContextService:
         if self._context.include_last_bot_message_in_history:
             last_bot = await self._db.get_last_bot_message(
                 chat_id,
+                thread_id=thread_id,
                 exclude_message_id=exclude_message_id,
             )
             if last_bot is not None:
@@ -252,6 +262,7 @@ class ContextService:
         *,
         chat_id: int,
         limit: int,
+        thread_id: int | None = None,
         exclude_message_id: int | None = None,
     ) -> list[str]:
         if limit <= 0:
@@ -259,6 +270,7 @@ class ContextService:
         history = await self._db.get_recent_messages(
             chat_id,
             limit=max(limit * 5, limit),
+            thread_id=thread_id,
             exclude_message_id=exclude_message_id,
         )
         texts = [

@@ -82,6 +82,7 @@ class FakeMessage:
         self.chat = SimpleNamespace(id=100, type="private")
         self.from_user = SimpleNamespace(id=1, is_bot=False)
         self.message_id = message_id
+        self.message_thread_id = None
         self.text = text
         self.caption = None
         self.entities = None
@@ -1562,6 +1563,51 @@ async def test_llm_always_includes_chat_history_by_default(
     assert "<<<CURRENT_REQUEST>>>" in user_content
     assert "2+2" in user_content
     assert "Не отвечай на сообщения из истории" in prompt[0]["content"]
+
+
+async def test_llm_context_is_scoped_to_topic(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    context, digest = await make_digest_services(database, config, llm)
+    await context.store_user(
+        chat_id=100,
+        message_id=1,
+        user_id=1,
+        text="сообщение из общения",
+        thread_id=10,
+        author_name="Иван",
+    )
+    await context.store_user(
+        chat_id=100,
+        message_id=2,
+        user_id=2,
+        text="сообщение из мемов",
+        thread_id=20,
+        author_name="Пётр",
+    )
+    message = FakeMessage("что думаешь?", message_id=10)
+    message.message_thread_id = 20
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        digest_service=digest,
+        db=database,
+        app_config=config,
+    )
+
+    user_content = llm.calls[-1][0][-1]["content"]
+    assert "сообщение из мемов" in user_content
+    assert "сообщение из общения" not in user_content
+    stored = await database.get_recent_messages(100, limit=10, thread_id=20)
+    assert stored[-1].text == "Короткий ответ"
+    assert stored[-1].thread_id == 20
 
 
 async def test_llm_never_mode_excludes_chat_history(database: Database) -> None:

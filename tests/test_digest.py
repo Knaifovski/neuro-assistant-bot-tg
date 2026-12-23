@@ -30,6 +30,7 @@ async def add(
     text: str,
     minutes_ago: float | None = None,
     chat_id: int = 100,
+    thread_id: int | None = None,
     message_id: int | None = None,
     role: str = "user",
     is_bot: bool = False,
@@ -46,6 +47,7 @@ async def add(
         user_id=None if is_bot else 1,
         role=role,
         text=text,
+        thread_id=thread_id,
         is_bot=is_bot,
         author_name=author_name,
         summary=summary,
@@ -540,6 +542,36 @@ async def test_output_is_truncated_by_sentence(database: Database) -> None:
     answer = await service.build(chat_id=100, request=DigestRequest(count=5))
     assert len(answer) <= 80
     assert answer.endswith("…")
+
+
+async def test_digest_is_scoped_to_topic(database: Database) -> None:
+    for index in range(5):
+        await add(
+            database,
+            thread_id=10,
+            message_id=index + 1,
+            text=f"общение {index}",
+            minutes_ago=50 - index * 5,
+        )
+    for index in range(5):
+        await add(
+            database,
+            thread_id=20,
+            message_id=index + 100,
+            text=f"мемы {index}",
+            minutes_ago=50 - index * 5,
+        )
+    llm = FakeLLM("Сводка.")
+    service = make_service(database, llm=llm)
+
+    await service.build(
+        chat_id=100,
+        thread_id=10,
+        request=DigestRequest(trigger="дайджест"),
+    )
+    prompt = llm.calls[0][1]["content"]
+    assert "общение 0" in prompt
+    assert "мемы 0" not in prompt
 
 
 async def test_llm_error_is_mapped_to_digest_error(database: Database) -> None:
