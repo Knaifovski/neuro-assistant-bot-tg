@@ -22,8 +22,18 @@ CREATE TABLE IF NOT EXISTS messages (
     text TEXT NOT NULL,
     summary TEXT,
     is_pinned INTEGER NOT NULL DEFAULT 0,
+    is_addressed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     created_ts REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS user_memory (
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL DEFAULT 0,
+    content TEXT NOT NULL DEFAULT '',
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, chat_id)
 );
 
 CREATE TABLE IF NOT EXISTS detailed_requests (
@@ -77,6 +87,7 @@ _MESSAGE_COLUMNS = (
     "text",
     "summary",
     "is_pinned",
+    "is_addressed",
     "created_at",
     "created_ts",
 )
@@ -107,8 +118,24 @@ class StoredMessage:
     author_name: str | None = None
     summary: str | None = None
     is_pinned: bool = False
+    is_addressed: bool = False
     created_at: str = ""
     created_ts: float = 0.0
+
+
+@dataclass(frozen=True)
+class UserMemory:
+    user_id: int
+    chat_id: int
+    content: str
+    last_message_id: int
+    updated_at: float
+
+
+@dataclass(frozen=True)
+class DeletedMessages:
+    count: int
+    user_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,6 +179,7 @@ class Database:
         await conn.execute("PRAGMA journal_mode=WAL")
         await conn.execute("PRAGMA synchronous=NORMAL")
         await conn.execute("PRAGMA busy_timeout=5000")
+        await conn.execute("PRAGMA secure_delete=ON")
         await conn.executescript(_BASE_SCHEMA)
         await self._migrate_messages(conn)
         await conn.executescript(_INDEXES)
@@ -171,6 +199,7 @@ class Database:
             "author_name": "author_name TEXT",
             "summary": "summary TEXT",
             "is_pinned": "is_pinned INTEGER NOT NULL DEFAULT 0",
+            "is_addressed": "is_addressed INTEGER NOT NULL DEFAULT 0",
             "created_ts": "created_ts REAL NOT NULL DEFAULT 0",
         }
         for name, definition in additions.items():
@@ -223,6 +252,7 @@ class Database:
             text=row["text"],
             summary=row["summary"],
             is_pinned=bool(row["is_pinned"]),
+            is_addressed=bool(row["is_addressed"]),
             created_at=row["created_at"],
             created_ts=float(row["created_ts"] or 0.0),
         )
@@ -382,6 +412,296 @@ class Database:
             await cursor.close()
             await conn.commit()
         return updated
+
+    async def mark_message_addressed(self, chat_id: int, message_id: int) -> bool:
+        """Помечает пользовательское сообщение адресованным боту."""
+
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                """
+                UPDATE messages
+                SET is_addressed = 1
+                WHERE chat_id = ? AND message_id = ? AND role = 'user'
+                """,
+                (chat_id, message_id),
+            )
+            updated = cursor.rowcount > 0
+            await cursor.close()
+            await conn.commit()
+        return updated
+
+    async def get_addressed_user_messages(
+        self,
+        user_id: int,
+        *,
+        after_id: int,
+        limit: int,
+        chat_id: int | None = None,
+    ) -> list[StoredMessage]:
+        if limit <= 0:
+            return []
+        sql = (
+            f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages "
+            "WHERE role = 'user' AND is_addressed = 1 AND user_id = ? AND id > ?"
+        )
+        params: list[object] = [user_id, after_id]
+        if chat_id is not None:
+            sql += " AND chat_id = ?"
+            params.append(chat_id)
+        sql += " ORDER BY id ASC LIMIT ?"
+        params.append(limit)
+
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(sql, params)
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [self._row_to_message(row) for row in rows]
+
+    async def get_user_memory(self, user_id: int, chat_id: int) -> UserMemory | None:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                """
+                SELECT user_id, chat_id, content, last_message_id, updated_at
+                FROM user_memory
+                WHERE user_id = ? AND chat_id = ?
+                """,
+                (user_id, chat_id),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        if row is None:
+            return None
+        return UserMemory(
+            user_id=row["user_id"],
+            chat_id=row["chat_id"],
+            content=row["content"],
+            last_message_id=row["last_message_id"],
+            updated_at=float(row["updated_at"] or 0.0),
+        )
+
+    async def upsert_user_memory(
+        self,
+        *,
+        user_id: int,
+        chat_id: int,
+        content: str,
+        last_message_id: int,
+        updated_at: float | None = None,
+    ) -> None:
+        current = time.time() if updated_at is None else updated_at
+        conn = self._require_conn()
+        async with self._lock:
+            await conn.execute(
+                """
+                INSERT INTO user_memory
+                    (user_id, chat_id, content, last_message_id, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, chat_id) DO UPDATE SET
+                    content = excluded.content,
+                    last_message_id = excluded.last_message_id,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, chat_id, content, last_message_id, current),
+            )
+            await conn.commit()
+
+    async def delete_user_memory(self, user_id: int, chat_id: int | None = None) -> int:
+        conn = self._require_conn()
+        async with self._lock:
+            if chat_id is None:
+                cursor = await conn.execute(
+                    "DELETE FROM user_memory WHERE user_id = ?",
+                    (user_id,),
+                )
+            else:
+                cursor = await conn.execute(
+                    "DELETE FROM user_memory WHERE user_id = ? AND chat_id = ?",
+                    (user_id, chat_id),
+                )
+            removed = max(cursor.rowcount, 0)
+            await cursor.close()
+            await conn.commit()
+        return removed
+
+    async def delete_chat_memory(self, chat_id: int) -> int:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                "DELETE FROM user_memory WHERE chat_id = ?",
+                (chat_id,),
+            )
+            removed = max(cursor.rowcount, 0)
+            await cursor.close()
+            await conn.commit()
+        return removed
+
+    async def get_memory_user_ids(self, chat_id: int) -> list[int]:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                "SELECT user_id FROM user_memory WHERE chat_id = ?",
+                (chat_id,),
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [int(row["user_id"]) for row in rows]
+
+    async def cleanup_expired_memory(
+        self,
+        *,
+        ttl_days: int,
+        now: float | None = None,
+    ) -> int:
+        if ttl_days <= 0:
+            return 0
+        current = time.time() if now is None else now
+        threshold = current - ttl_days * 86400
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                "DELETE FROM user_memory WHERE updated_at < ?",
+                (threshold,),
+            )
+            removed = max(cursor.rowcount, 0)
+            await cursor.close()
+            await conn.commit()
+        return removed
+
+    async def get_max_message_id(
+        self,
+        *,
+        chat_id: int | None = None,
+        user_id: int | None = None,
+    ) -> int:
+        sql = "SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE 1 = 1"
+        params: list[object] = []
+        if chat_id is not None:
+            sql += " AND chat_id = ?"
+            params.append(chat_id)
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(sql, params)
+            row = await cursor.fetchone()
+            await cursor.close()
+        return int(row["max_id"]) if row is not None else 0
+
+    async def find_message_db_id(self, chat_id: int, message_id: int) -> int | None:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                """
+                SELECT id FROM messages
+                WHERE chat_id = ? AND message_id = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (chat_id, message_id),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        return int(row["id"]) if row is not None else None
+
+    async def delete_message_by_db_id(self, db_id: int) -> bool:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute("DELETE FROM messages WHERE id = ?", (db_id,))
+            deleted = cursor.rowcount > 0
+            await cursor.close()
+            await conn.commit()
+        return deleted
+
+    async def _delete_messages_locked(
+        self,
+        where_sql: str,
+        params: list[object],
+        *,
+        tail_sql: str = "",
+    ) -> DeletedMessages:
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            f"SELECT id, user_id FROM messages WHERE {where_sql} {tail_sql}",
+            params,
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+        if not rows:
+            return DeletedMessages(count=0)
+        ids = [int(row["id"]) for row in rows]
+        placeholders = ", ".join("?" for _ in ids)
+        await conn.execute(
+            f"DELETE FROM messages WHERE id IN ({placeholders})",
+            ids,
+        )
+        user_ids = tuple(
+            sorted({int(row["user_id"]) for row in rows if row["user_id"] is not None})
+        )
+        return DeletedMessages(count=len(ids), user_ids=user_ids)
+
+    async def delete_messages(
+        self,
+        chat_id: int,
+        *,
+        thread_id: int | None,
+        user_id: int | None = None,
+        before_db_id: int | None = None,
+        upto_db_id: int | None = None,
+        since_ts: float | None = None,
+        until_ts: float | None = None,
+        limit: int | None = None,
+    ) -> DeletedMessages:
+        """Удаляет сообщения чата/топика по фильтрам (включая закреплённые)."""
+
+        if limit is not None and limit <= 0:
+            return DeletedMessages(count=0)
+        where = "chat_id = ?"
+        params: list[object] = [chat_id]
+        where, params = self._add_thread_filter(where, params, thread_id)
+        if user_id is not None:
+            where += " AND user_id = ?"
+            params.append(user_id)
+        if before_db_id is not None:
+            where += " AND id < ?"
+            params.append(before_db_id)
+        if upto_db_id is not None:
+            where += " AND id <= ?"
+            params.append(upto_db_id)
+        if since_ts is not None:
+            where += " AND created_ts >= ?"
+            params.append(since_ts)
+        if until_ts is not None:
+            where += " AND created_ts < ?"
+            params.append(until_ts)
+        tail = "ORDER BY id DESC"
+        if limit is not None:
+            tail += " LIMIT ?"
+            params.append(limit)
+        conn = self._require_conn()
+        async with self._lock:
+            result = await self._delete_messages_locked(where, params, tail_sql=tail)
+            await conn.commit()
+        return result
+
+    async def purge_detailed_requests(self, chat_id: int) -> int:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                "DELETE FROM detailed_requests WHERE chat_id = ?",
+                (chat_id,),
+            )
+            removed = max(cursor.rowcount, 0)
+            await cursor.close()
+            await conn.commit()
+        return removed
+
+    async def checkpoint_wal(self) -> None:
+        conn = self._require_conn()
+        async with self._lock:
+            await conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     async def get_recent_messages(
         self,

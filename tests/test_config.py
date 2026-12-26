@@ -136,3 +136,50 @@ def test_unsafe_temp_dir_is_rejected(tmp_path: Path, temp_dir: str) -> None:
 
     with pytest.raises(ConfigError, match="temp_dir"):
         load_config(path)
+
+
+def test_memory_and_privacy_config_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("", encoding="utf-8")
+    config = load_config(path)
+
+    assert config.memory.enabled is True
+    assert config.memory.scope == "per_chat_user"
+    assert config.memory.max_chars == 2000
+    assert config.memory.auto_update_messages == 10
+    assert config.memory.digest_updates == "requester"
+    assert config.memory.redact_secrets is True
+    assert config.memory.show_in_groups == "brief"
+    assert config.memory.public_max_chars == 300
+    assert config.memory.ttl_days == 0
+    assert config.privacy.enabled is True
+    assert config.privacy.default_count == 20
+    assert config.privacy.max_count == 300
+    assert config.privacy.wipe_memory is True
+
+
+def test_privacy_default_count_cannot_exceed_max(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "privacy:\n  default_count: 500\n  max_count: 300\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="default_count"):
+        load_config(path)
+
+
+def test_memory_scope_is_validated(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("memory:\n  scope: global\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="scope"):
+        load_config(path)
+
+
+def test_memory_max_chars_is_validated(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("memory:\n  max_chars: 50\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="max_chars"):
+        load_config(path)

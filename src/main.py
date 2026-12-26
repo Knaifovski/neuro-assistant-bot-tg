@@ -27,7 +27,9 @@ from src.services.health import HealthService, start_health_server
 from src.services.intent import IntentRouter
 from src.services.llm import LLMService
 from src.services.media import MediaService
+from src.services.memory import MemoryService
 from src.services.music import MusicService
+from src.services.privacy import PrivacyService
 from src.services.ratelimit import RateLimiter
 from src.services.summaries import BotSummaryService
 from src.services.video_summary import VideoSummaryService
@@ -62,6 +64,15 @@ async def _message_cleanup_loop(database: Database, app_config: AppConfig) -> No
             )
             if removed:
                 logger.info("expired_messages_purged", extra={"removed": removed})
+            if app_config.memory.enabled and app_config.memory.ttl_days > 0:
+                removed_memory = await database.cleanup_expired_memory(
+                    ttl_days=app_config.memory.ttl_days,
+                )
+                if removed_memory:
+                    logger.info(
+                        "expired_memory_purged",
+                        extra={"removed": removed_memory},
+                    )
         except Exception:
             logger.exception("expired_messages_purge_failed")
 
@@ -211,12 +222,20 @@ async def main() -> None:
         app_config.context,
         summaries,
     )
+    memory = MemoryService(database, app_config.memory, llm)
     digest = DigestService(
         database,
         app_config.digest,
         app_config.context,
         llm,
         summaries,
+        memory_service=memory,
+    )
+    privacy = PrivacyService(
+        database,
+        app_config.privacy,
+        memory_service=memory,
+        digest_service=digest,
     )
     intent_router = IntentRouter(llm, app_config.intent_router)
 
@@ -271,6 +290,8 @@ async def main() -> None:
             "context_service": context,
             "digest_service": digest,
             "intent_router": intent_router,
+            "memory_service": memory,
+            "privacy_service": privacy,
             "db": database,
             "llm_service": llm,
             "vision_service": vision,
@@ -288,6 +309,9 @@ async def main() -> None:
             [
                 BotCommand(command="start", description="Начать"),
                 BotCommand(command="help", description="Как пользоваться"),
+                BotCommand(command="memory", description="Что бот помнит о тебе"),
+                BotCommand(command="remember", description="Запомнить факт"),
+                BotCommand(command="forget", description="Удалить сообщения из контекста"),
                 BotCommand(command="health", description="Статус (владелец)"),
             ]
         )
@@ -345,6 +369,8 @@ async def main() -> None:
             await vision.close()
         with contextlib.suppress(Exception):
             await web.close()
+        with contextlib.suppress(Exception):
+            await memory.close()
         with contextlib.suppress(Exception):
             await database.close()
         with contextlib.suppress(Exception):

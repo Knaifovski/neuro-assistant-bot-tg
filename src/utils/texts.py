@@ -11,6 +11,27 @@ DETAIL_NOT_FOUND_TEXT = "Запрос не найден. Задайте вопр
 DETAIL_ALREADY_GONE_TEXT = "Сообщение больше недоступно."
 DETAIL_WORKING_TEXT = "Готовлю подробный ответ…"
 
+MEMORY_EMPTY_TEXT = "Я пока ничего о тебе не помню."
+MEMORY_HEADER_TEMPLATE = "🧠 Вот что я о тебе помню:\n\n{memory}"
+MEMORY_GROUP_HEADER_TEMPLATE = "Если вкратце: {memory}"
+MEMORY_GROUP_EMPTY_TEXT = "Пока нечего рассказать о тебе в двух словах."
+MEMORY_GROUP_OFF_TEXT = "В группах я не рассказываю, что помню о тебе. Спроси в личке."
+MEMORY_REMEMBERED_TEXT = "🧠 Запомнил."
+MEMORY_REMEMBER_EMPTY_TEXT = (
+    "Уточни, что запомнить: например, «запомни, что я люблю горный чай»."
+)
+MEMORY_FAILED_TEXT = "⚠️ Не смог обновить память. Попробуй ещё раз позже."
+MEMORY_DISABLED_TEXT = "Память сейчас выключена."
+
+PRIVACY_ERASED_TEMPLATE = "🧹 Удалил {count} {word} из контекста."
+PRIVACY_NOTHING_TEXT = "В контексте нечего удалять."
+PRIVACY_MEMORY_NOTE = " Память о тебе тоже очищена."
+PRIVACY_USAGE_TEXT = (
+    "Формат: /forget 20 — удалить последние 20 сообщений; "
+    "/forget all — очистить контекст чата; "
+    "/forget today — удалить сообщения за сегодня."
+)
+
 HEALTH_DENIED_TEXT = "Команда /health доступна только владельцу."
 
 HEALTH_TEMPLATE = (
@@ -44,6 +65,8 @@ HELP_TEXT = (
     "• Стикер, GIF, фото или картинка-файл с @упоминанием — распознаю и отреагирую.\n"
     "• Ссылка YouTube/Instagram — скачать видео до 50 МБ.\n"
     "• «tl dr <ссылка>» / «перескажи видео <ссылка>» — краткий пересказ видео.\n"
+    "• «запомни …» / /remember — запомнить факт; «что ты обо мне помнишь» / /memory — память.\n"
+    "• «забудь последние 20 сообщений» / /forget 20 — удалить из контекста; /forget all — всё.\n"
     "• /health — статус (только владелец).\n\n"
     "Я вижу только сообщения с момента добавления в чат: историю «до» Telegram не отдаёт."
 )

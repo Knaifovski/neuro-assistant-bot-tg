@@ -30,6 +30,8 @@
 | Роутинг сообщений | `src/handlers/message.py::handle_message` | `tests/test_handlers.py` |
 | LLM и промпты | `src/services/llm.py`, `src/services/context.py`, `src/config.py`, `config.example.yaml` | `tests/test_llm.py`, `tests/test_context.py` |
 | Контекст и история | `src/services/context.py`, `src/services/database.py`, `src/middlewares/context.py` | `tests/test_context.py` |
+| Память о пользователях | `src/services/memory.py`, `src/services/context.py`, `src/handlers/message.py`, `src/handlers/commands.py`, `src/services/digest.py` | `tests/test_memory.py` |
+| Приватная очистка контекста | `src/services/privacy.py`, `src/services/database.py`, `src/handlers/message.py`, `src/handlers/commands.py` | `tests/test_privacy.py` |
 | Дайджест, саммари, роутер | `src/services/digest.py`, `src/services/intent.py`, `src/services/summaries.py` | `tests/test_digest.py`, `tests/test_intent.py` |
 | Музыка и видео | `src/services/music.py`, `src/services/media.py`, `src/handlers/message.py::_handle_music` / `_handle_media` | `tests/test_music.py`, `tests/test_media.py` |
 | Веб и ссылки | `src/services/web.py`, `src/handlers/message.py::_handle_web` | `tests/test_web.py` |

@@ -6,13 +6,22 @@ from aiogram import Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatMemberUpdated, Message
 
+from src.config import AppConfig
+from src.handlers.memory import handle_memory_remember, handle_memory_show
+from src.handlers.privacy import execute_privacy_request
 from src.services.access import AccessService
+from src.services.database import Database
 from src.services.health import HealthService
+from src.services.memory import MemoryService
+from src.services.privacy import PrivacyService
 from src.utils.errors import fallback_message
 from src.utils.telegram import typing_indicator
 from src.utils.texts import (
     HEALTH_DENIED_TEXT,
     HELP_TEXT,
+    MEMORY_DISABLED_TEXT,
+    MEMORY_REMEMBER_EMPTY_TEXT,
+    PRIVACY_USAGE_TEXT,
     START_TEXT,
 )
 
@@ -28,6 +37,63 @@ async def handle_start(message: Message) -> None:
 @router.message(Command("help"))
 async def handle_help(message: Message) -> None:
     await message.reply(HELP_TEXT)
+
+
+def _command_args(message: Message) -> str:
+    text = (message.text or "").strip()
+    parts = text.split(maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else ""
+
+
+@router.message(Command("forget"))
+async def handle_forget(
+    message: Message,
+    privacy_service: PrivacyService,
+    db: Database,
+    app_config: AppConfig,
+    owner_id: int,
+) -> None:
+    if privacy_service is None or not privacy_service.enabled:
+        await message.reply(PRIVACY_USAGE_TEXT)
+        return
+    request = privacy_service.parse_command_args(_command_args(message))
+    if request is None:
+        await message.reply(PRIVACY_USAGE_TEXT)
+        return
+    await execute_privacy_request(
+        message,
+        request,
+        privacy_service=privacy_service,
+        db=db,
+        app_config=app_config,
+        owner_id=owner_id,
+    )
+
+
+@router.message(Command("memory"))
+async def handle_memory(
+    message: Message,
+    memory_service: MemoryService,
+) -> None:
+    if memory_service is None or not memory_service.enabled:
+        await message.reply(MEMORY_DISABLED_TEXT)
+        return
+    await handle_memory_show(message, memory_service=memory_service)
+
+
+@router.message(Command("remember"))
+async def handle_remember(
+    message: Message,
+    memory_service: MemoryService,
+) -> None:
+    if memory_service is None or not memory_service.enabled:
+        await message.reply(MEMORY_DISABLED_TEXT)
+        return
+    fact = _command_args(message)
+    if not fact:
+        await message.reply(MEMORY_REMEMBER_EMPTY_TEXT)
+        return
+    await handle_memory_remember(message, fact=fact, memory_service=memory_service)
 
 
 @router.message(Command("health"))

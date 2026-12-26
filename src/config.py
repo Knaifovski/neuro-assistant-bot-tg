@@ -829,6 +829,96 @@ class AccessConfig(BaseModel):
     owner_check_ttl_seconds: float = Field(default=300.0, gt=0.0)
 
 
+def _default_memory_remember_triggers() -> list[str]:
+    return ["запомни", "запиши в память", "запиши, что"]
+
+
+def _default_memory_show_triggers() -> list[str]:
+    return [
+        "что ты обо мне помнишь",
+        "что ты помнишь обо мне",
+        "что ты знаешь обо мне",
+    ]
+
+
+class MemoryConfig(BaseModel):
+    """Долгая память о пользователях."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    scope: Literal["per_chat_user", "per_user"] = "per_chat_user"
+    max_chars: int = Field(default=2000, ge=200, le=10000)
+    auto_update_messages: int = Field(default=10, ge=0, le=10000)
+    auto_update_hours: int = Field(default=24, ge=0, le=8760)
+    max_batch_messages: int = Field(default=30, ge=1, le=1000)
+    digest_updates: Literal["requester", "off"] = "requester"
+    max_output_tokens: int = Field(default=1200, gt=0, le=4096)
+    redact_secrets: bool = True
+    show_in_groups: Literal["brief", "off"] = "brief"
+    public_max_chars: int = Field(default=300, ge=50, le=1000)
+    ttl_days: int = Field(default=0, ge=0, le=3650)
+    remember_triggers: list[str] = Field(
+        default_factory=_default_memory_remember_triggers
+    )
+    show_triggers: list[str] = Field(default_factory=_default_memory_show_triggers)
+    prompt: str = (
+        "Ты ведёшь долгую память об одном пользователе Telegram-чата. На вход — "
+        "текущая память и новые сообщения пользователя. Верни только обновлённый "
+        "текст памяти на русском, без Markdown и пояснений. Сохраняй устойчивые "
+        "факты, предпочтения, людей, проекты, планы и события; не выдумывай; "
+        "убирай дубли и устаревшее; не цитируй переписку дословно. Не сохраняй "
+        "пароли, коды из SMS, платёжные и паспортные данные, номера карт и "
+        "приватные ключи. Пиши разделами заголовками: ПРОФИЛЬ, РАБОТА И НАВЫКИ, "
+        "ИНТЕРЕСЫ, ПРЕДПОЧТЕНИЯ, ТЕХНИКА, ПУТЕШЕСТВИЯ, ПРОЕКТЫ И ПЛАНЫ, СОБЫТИЯ, "
+        "ХАРАКТЕР И УВЛЕЧЕНИЯ. Раздел ХАРАКТЕР И УВЛЕЧЕНИЯ — 1–2 предложения "
+        "(характер, хобби, забавные факты), которые не стыдно показать в группе: "
+        "без семьи, города, работы, здоровья, контактов и денег. При переполнении "
+        "сокращай сначала СОБЫТИЯ и ПРОЕКТЫ, а ПРОФИЛЬ и ПРЕДПОЧТЕНИЯ сохраняй в "
+        "первую очередь. Если новых фактов нет — верни текущую память без изменений."
+    )
+
+    @field_validator("remember_triggers", "show_triggers")
+    @classmethod
+    def _validate_triggers(cls, value: list[str]) -> list[str]:
+        phrases: list[str] = []
+        seen: set[str] = set()
+        for phrase in value:
+            if not isinstance(phrase, str) or not phrase.strip():
+                raise ValueError("memory: триггеры должны быть списком непустых строк")
+            normalized = " ".join(phrase.split())
+            key = normalized.casefold().replace("ё", "е")
+            if key not in seen:
+                seen.add(key)
+                phrases.append(normalized)
+        return phrases
+
+    @field_validator("prompt")
+    @classmethod
+    def _non_empty_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("memory.prompt не может быть пустым")
+        return value.strip()
+
+
+class PrivacyConfig(BaseModel):
+    """Очистка контекста по запросу пользователя."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    default_count: int = Field(default=20, ge=1, le=10000)
+    max_count: int = Field(default=300, ge=1, le=10000)
+    confirmation_ttl_seconds: int = Field(default=10, ge=0, le=3600)
+    wipe_memory: bool = True
+
+    @model_validator(mode="after")
+    def _check_counts(self) -> PrivacyConfig:
+        if self.default_count > self.max_count:
+            raise ValueError("privacy.default_count не может быть больше privacy.max_count")
+        return self
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -846,6 +936,8 @@ class AppConfig(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     health: HealthConfig = Field(default_factory=HealthConfig)
     access: AccessConfig = Field(default_factory=AccessConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     detailed_callback_ttl_seconds: int = Field(default=600, gt=0, le=86400)
 
     @model_validator(mode="after")

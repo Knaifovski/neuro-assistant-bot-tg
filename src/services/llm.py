@@ -152,6 +152,7 @@ class LLMService:
         max_tokens: int = 500,
         temperature: float = 0.1,
         model: str | None = None,
+        thinking_disabled: bool = False,
     ) -> str:
         """Ответ без обрезки — для служебных JSON-запросов (ранжирование)."""
 
@@ -162,6 +163,8 @@ class LLMService:
             "max_tokens": max_tokens,
             "stream": False,
         }
+        if thinking_disabled:
+            payload["thinking"] = {"type": "disabled"}
         data = await self._post_chat(payload)
         try:
             content = data["choices"][0]["message"]["content"]

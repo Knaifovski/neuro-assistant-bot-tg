@@ -26,23 +26,28 @@
 2. стикер/GIF/фото/картинка → `_handle_vision_media` (описание фото
    сохраняется в историю);
 3. неподдерживаемое медиа (видео, кружок) → отказ;
-4. strong digest;
-5. явный пересказ видео (`video_summary` + ссылка) → `_handle_video_summary`;
-6. явная ссылка → media/web;
-7. guard;
-8. weak digest → `IntentRouter`;
-9. явная музыка;
-10. prefilter → router;
-11. help;
-12. обычный LLM.
+4. приватная очистка контекста (`privacy.py`) и явные команды памяти
+   («запомни …», «что ты обо мне помнишь») — раньше остальных фич;
+5. strong digest;
+6. явный пересказ видео (`video_summary` + ссылка) → `_handle_video_summary`;
+7. явная ссылка → media/web;
+8. guard;
+9. weak digest → `IntentRouter`;
+10. явная музыка;
+11. prefilter → router;
+12. help;
+13. обычный LLM (с блоком долгой памяти `<<<USER_MEMORY>>>` и фоновым
+    пакетным обновлением памяти).
 
-Порядок важен и зафиксирован D-006 и D-015. Менять его — только осознанно и с тестами.
+Порядок важен и зафиксирован D-006, D-015, D-017 и D-018. Менять его — только
+осознанно и с тестами.
 
 ## 3. Слои
 
 - `handlers` — Telegram I/O и выбор сценария.
 - `services` — бизнес-логика и слой данных (`src/services/database.py`: SQLite,
-  история, TTL/pinned, detailed_requests; пересказ видео — `video_summary.py`
+  история, TTL/pinned, detailed_requests, `user_memory`; память — `memory.py`;
+  приватная очистка — `privacy.py`; пересказ видео — `video_summary.py`
   и клиент DeepSeek ASR `asr.py`).
 - `middlewares` — доступ, сохранение контекста, rate limit.
 - `utils` — общие функции, тексты, логирование.
@@ -57,6 +62,10 @@
 - Новый env-параметр: `EnvSettings` + `.env.example` + README.
 - SQLite: `data/bot.db`, `src/services/database.py`; сообщения привязаны к
   `(chat_id, thread_id)`, `thread_id` берётся из `message.message_thread_id`.
+  Долгая память — таблица `user_memory` (`user_id`, `chat_id` = 0 при
+  `memory.scope: per_user`); адресованные сообщения помечаются `is_addressed`.
+  Приватная очистка удаляет строки и перезаписывает страницы
+  (`PRAGMA secure_delete=ON`, `wal_checkpoint(TRUNCATE)`).
 - Очистка и удаление: фоновые циклы в `src/main.py`.
 - HTTP `/health`: `health.host` / `health.port`, `src/services/health.py`;
   при `status: "degraded"` тоже возвращает 200.
@@ -118,3 +127,4 @@
 - Ссылки и приоритеты: D-006, D-015.
 - Пересказ видео и ASR: D-015.
 - Vision и медиа: D-010, D-011, D-014.
+- Память и приватность: D-017, D-018.

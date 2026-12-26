@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.config import load_config
+from src.handlers.commands import handle_forget, handle_memory, handle_remember
 from src.handlers.message import (
     _handle_llm,
     _handle_media,
@@ -19,7 +20,9 @@ from src.services.database import Database
 from src.services.digest import DigestService
 from src.services.intent import IntentDecision
 from src.services.media import DownloadedMedia
+from src.services.memory import MemoryService
 from src.services.music import MusicService
+from src.services.privacy import PrivacyService
 from src.services.summaries import BotSummaryService
 from src.services.video_summary import VideoSummaryRequest, VideoSummaryResult
 from src.services.web import WebPage
@@ -28,6 +31,8 @@ from src.utils.telegram import BotIdentity, detect_vision_media
 from src.utils.texts import (
     DETAIL_CALLBACK_PREFIX,
     HELP_TEXT,
+    MEMORY_GROUP_EMPTY_TEXT,
+    MEMORY_GROUP_OFF_TEXT,
     UNSUPPORTED_MEDIA_TEXT,
     VISION_MEDIA_DOWNLOAD_FAILED_TEXT,
     VISION_MEDIA_FAILED_TEXT,
@@ -115,14 +120,22 @@ class FakeLLM:
     def __init__(self) -> None:
         self.calls: list[tuple[list[dict], bool]] = []
         self.raw_calls: list[list[dict]] = []
+        self.raw_response = "Сводка чата"
 
     async def complete(self, messages, *, detailed: bool = False) -> str:
         self.calls.append((messages, detailed))
         return "Подробный ответ" if detailed else "Короткий ответ"
 
-    async def complete_raw(self, messages, *, max_tokens=500, temperature=0.1) -> str:
+    async def complete_raw(
+        self,
+        messages,
+        *,
+        max_tokens=500,
+        temperature=0.1,
+        thinking_disabled: bool = False,
+    ) -> str:
         self.raw_calls.append(messages)
-        return "Сводка чата"
+        return self.raw_response
 
 
 class FakeVision:
@@ -1938,3 +1951,279 @@ async def test_unsupported_video_with_mention_gets_fallback(database: Database) 
     assert message.replies[0].text == UNSUPPORTED_MEDIA_TEXT
     assert vision.calls == []
     assert llm.calls == []
+
+
+async def test_privacy_phrase_erases_messages_before_llm(database: Database) -> None:
+    import time
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    privacy = PrivacyService(database, config.privacy, memory_service=memory)
+    for index in range(1, 4):
+        await context.store_user(
+            chat_id=100,
+            message_id=index,
+            user_id=1,
+            text=f"msg {index}",
+        )
+    message = FakeMessage("забудь последние 2 сообщения", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+        memory_service=memory,
+        privacy_service=privacy,
+        owner_id=1,
+    )
+
+    assert "Удалил 2 сообщения из контекста" in message.replies[0].text
+    remaining = await database.get_recent_messages(100, limit=10)
+    assert [item.text for item in remaining] == ["msg 1"]
+    assert llm.calls == []
+    due = await database.get_due_deletions(now=time.time() + 60)
+    assert len(due) == 1
+
+
+async def test_memory_show_trigger_replies_with_memory(database: Database) -> None:
+    import time
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    await database.upsert_user_memory(
+        user_id=1,
+        chat_id=100,
+        content="ПРОФИЛЬ\nИван, Казань",
+        last_message_id=0,
+        updated_at=time.time(),
+    )
+    message = FakeMessage("что ты обо мне помнишь?")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+        memory_service=memory,
+    )
+
+    assert "Иван, Казань" in message.replies[0].text
+    assert llm.calls == []
+
+
+async def test_memory_remember_trigger_updates_memory(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.raw_response = "ПРОФИЛЬ\nлюбит чай"
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    message = FakeMessage("запомни, что я люблю чай")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+        memory_service=memory,
+    )
+
+    assert "Запомнил" in message.replies[0].text
+    row = await database.get_user_memory(1, 100)
+    assert row is not None
+    assert "любит чай" in row.content
+    assert llm.calls == []
+
+
+async def test_memory_is_injected_into_llm_prompt(database: Database) -> None:
+    import time
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    await database.upsert_user_memory(
+        user_id=1,
+        chat_id=100,
+        content="ПРОФИЛЬ\nИван, Казань",
+        last_message_id=0,
+        updated_at=time.time(),
+    )
+    message = FakeMessage("Привет")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+        memory_service=memory,
+    )
+
+    user_content = llm.calls[-1][0][-1]["content"]
+    assert "<<<USER_MEMORY>>>" in user_content
+    assert "Иван, Казань" in user_content
+
+
+async def test_forget_and_memory_commands(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.raw_response = "ПРОФИЛЬ\nИван"
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    privacy = PrivacyService(database, config.privacy, memory_service=memory)
+    for index in range(1, 4):
+        await context.store_user(
+            chat_id=100,
+            message_id=index,
+            user_id=1,
+            text=f"msg {index}",
+        )
+
+    forget_message = FakeMessage("/forget 2", message_id=20)
+    await handle_forget(
+        forget_message,
+        privacy_service=privacy,
+        db=database,
+        app_config=config,
+        owner_id=1,
+    )
+    assert "Удалил 2 сообщения из контекста" in forget_message.replies[0].text
+    remaining = await database.get_recent_messages(100, limit=10)
+    assert [item.text for item in remaining] == ["msg 1"]
+
+    remember_message = FakeMessage("/remember я из Казани", message_id=21)
+    await handle_remember(remember_message, memory_service=memory)
+    assert "Запомнил" in remember_message.replies[0].text
+
+    memory_message = FakeMessage("/memory", message_id=22)
+    await handle_memory(memory_message, memory_service=memory)
+    assert "Иван" in memory_message.replies[0].text
+
+
+async def _handle_group_memory_show(
+    database: Database,
+    *,
+    memory_service: MemoryService,
+) -> list[str]:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    message = FakeMessage("что ты обо мне помнишь? @TestBot")
+    message.chat = SimpleNamespace(id=100, type="group")
+    message.entities = [
+        SimpleNamespace(
+            type="mention",
+            offset=message.text.index("@TestBot"),
+            length=len("@TestBot"),
+        )
+    ]
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+        memory_service=memory_service,
+    )
+    return [reply.text for reply in message.replies]
+
+
+async def test_memory_show_in_group_is_brief(database: Database) -> None:
+    import time
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    await database.upsert_user_memory(
+        user_id=1,
+        chat_id=100,
+        content=(
+            "ПРОФИЛЬ\nИван Петров, Казань\n\n"
+            "ХАРАКТЕР И УВЛЕЧЕНИЯ\nСухой юмор, любит горы и чай.\n\n"
+            "СОБЫТИЯ\nсекретное событие"
+        ),
+        last_message_id=0,
+        updated_at=time.time(),
+    )
+
+    replies = await _handle_group_memory_show(database, memory_service=memory)
+
+    assert replies and replies[0].startswith("Если вкратце:")
+    assert "Сухой юмор" in replies[0]
+    assert "Иван Петров" not in replies[0]
+    assert "секретное событие" not in replies[0]
+
+
+async def test_memory_show_in_group_can_be_disabled(database: Database) -> None:
+    import time
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    memory = MemoryService(
+        database,
+        config.memory.model_copy(update={"show_in_groups": "off"}),
+        llm,  # type: ignore[arg-type]
+    )
+    await database.upsert_user_memory(
+        user_id=1,
+        chat_id=100,
+        content="ПРОФИЛЬ\nИван\n\nХАРАКТЕР И УВЛЕЧЕНИЯ\nЛюбит горы.",
+        last_message_id=0,
+        updated_at=time.time(),
+    )
+
+    replies = await _handle_group_memory_show(database, memory_service=memory)
+
+    assert replies == [MEMORY_GROUP_OFF_TEXT]
+
+
+async def test_memory_show_in_group_without_public_section(database: Database) -> None:
+    import time
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    llm = FakeLLM()
+    memory = MemoryService(database, config.memory, llm)  # type: ignore[arg-type]
+    await database.upsert_user_memory(
+        user_id=1,
+        chat_id=100,
+        content="ПРОФИЛЬ\nИван Петров, Казань",
+        last_message_id=0,
+        updated_at=time.time(),
+    )
+
+    replies = await _handle_group_memory_show(database, memory_service=memory)
+
+    assert replies == [MEMORY_GROUP_EMPTY_TEXT]

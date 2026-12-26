@@ -13,6 +13,8 @@ from aiogram.types import FSInputFile, Message
 
 from src.config import AppConfig
 from src.handlers.callback import detail_keyboard
+from src.handlers.memory import handle_memory_remember, handle_memory_show
+from src.handlers.privacy import execute_privacy_request
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestError, DigestRequest, DigestService
@@ -20,6 +22,7 @@ from src.services.frames import extract_first_frame
 from src.services.intent import IntentDecision, IntentRouter
 from src.services.llm import LLMService
 from src.services.media import DownloadedMedia, MediaService, is_supported_url
+from src.services.memory import MemoryService
 from src.services.music import (
     DownloadedAudio,
     MusicDownloadError,
@@ -28,9 +31,9 @@ from src.services.music import (
     MusicRequest,
     MusicSendError,
     MusicService,
-    MusicTimeout,
     MusicTooLarge,
 )
+from src.services.privacy import PrivacyService
 from src.services.video_summary import VideoSummaryService
 from src.services.vision import VisionService, detect_image_mime
 from src.services.web import WebPage, WebService, extract_first_url
@@ -219,6 +222,7 @@ async def _handle_web(
     db: Database,
     app_config: AppConfig,
     bot_identity: BotIdentity | None = None,
+    memory_service: MemoryService | None = None,
 ) -> None:
     try:
         async with typing_indicator(message.bot, message.chat.id):
@@ -258,6 +262,7 @@ async def _handle_web(
         app_config=app_config,
         extra_context=_format_web_context(page),
         bot_identity=bot_identity,
+        memory_service=memory_service,
     )
 
 
@@ -570,6 +575,7 @@ async def _vision_media_fallback(
     app_config: AppConfig,
     bot_identity: BotIdentity | None,
     reason: str,
+    memory_service: MemoryService | None = None,
 ) -> None:
     if media.emoji and not media.is_static:
         logger.info(
@@ -592,6 +598,7 @@ async def _vision_media_fallback(
                 emoji=media.emoji,
             ),
             bot_identity=bot_identity,
+            memory_service=memory_service,
         )
         return
 
@@ -642,6 +649,7 @@ async def _handle_vision_media(
     db: Database,
     app_config: AppConfig,
     bot_identity: BotIdentity | None = None,
+    memory_service: MemoryService | None = None,
 ) -> None:
     prompt_text = _vision_media_prompt_text(message, bot_identity, media)
 
@@ -659,6 +667,7 @@ async def _handle_vision_media(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
             reason="vision_disabled",
         )
         return
@@ -687,6 +696,7 @@ async def _handle_vision_media(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
             reason=exc.user_reason,
         )
         return
@@ -713,6 +723,7 @@ async def _handle_vision_media(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
             reason="image_too_large",
         )
         return
@@ -738,6 +749,7 @@ async def _handle_vision_media(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
             reason=exc.user_reason,
         )
         return
@@ -755,6 +767,7 @@ async def _handle_vision_media(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
             reason="unexpected_error",
         )
         return
@@ -787,7 +800,26 @@ async def _handle_vision_media(
             description=description,
         ),
         bot_identity=bot_identity,
+        memory_service=memory_service,
     )
+
+
+async def _schedule_memory_update(
+    memory_service: MemoryService | None,
+    *,
+    user_id: int | None,
+    chat_id: int,
+) -> None:
+    if memory_service is None or user_id is None:
+        return
+    try:
+        await memory_service.maybe_schedule_update(user_id=user_id, chat_id=chat_id)
+    except Exception:
+        logger.exception("memory_schedule_failed", extra={"chat_id": chat_id})
+
+
+def _memory_enabled(memory_service: MemoryService | None) -> bool:
+    return bool(memory_service is not None and memory_service.enabled)
 
 
 async def _handle_llm(
@@ -800,8 +832,28 @@ async def _handle_llm(
     app_config: AppConfig,
     extra_context: str | None = None,
     bot_identity: BotIdentity | None = None,
+    memory_service: MemoryService | None = None,
 ) -> None:
     prompt_text = _strip_self_mention(text, bot_identity)
+    user_id = message.from_user.id if message.from_user else None
+    if user_id is not None:
+        try:
+            await db.mark_message_addressed(message.chat.id, message.message_id)
+        except Exception:
+            logger.exception(
+                "message_mark_addressed_failed",
+                extra={"chat_id": message.chat.id},
+            )
+    memory_text = ""
+    if _memory_enabled(memory_service) and user_id is not None:
+        try:
+            assert memory_service is not None
+            memory_text = await memory_service.get_memory_text(
+                user_id=user_id,
+                chat_id=message.chat.id,
+            )
+        except Exception:
+            logger.exception("memory_load_failed", extra={"chat_id": message.chat.id})
     replied = replied_text(message)
     replied_message = message.reply_to_message
     current_author = message_author_name(message)
@@ -847,6 +899,7 @@ async def _handle_llm(
                     current_author=current_author,
                     replied_author=replied_author,
                     replied_is_bot=replied_is_bot,
+                    user_memory=memory_text,
                 )
                 answer = await llm_service.complete(prompt.messages, detailed=True)
                 sent = await message.reply(answer)
@@ -856,6 +909,11 @@ async def _handle_llm(
                     message_id=sent.message_id,
                     text=answer,
                     thread_id=getattr(message, "message_thread_id", None),
+                )
+                await _schedule_memory_update(
+                    memory_service,
+                    user_id=user_id,
+                    chat_id=message.chat.id,
                 )
                 return
 
@@ -869,6 +927,7 @@ async def _handle_llm(
                 current_author=current_author,
                 replied_author=replied_author,
                 replied_is_bot=replied_is_bot,
+                user_memory=memory_text,
             )
             detailed_prompt = context_service.build_messages(
                 history=history,
@@ -880,6 +939,7 @@ async def _handle_llm(
                 current_author=current_author,
                 replied_author=replied_author,
                 replied_is_bot=replied_is_bot,
+                user_memory=memory_text,
             )
             answer = await llm_service.complete(short_prompt.messages, detailed=False)
 
@@ -906,6 +966,11 @@ async def _handle_llm(
                     "chars": len(answer),
                 },
             )
+            await _schedule_memory_update(
+                memory_service,
+                user_id=user_id,
+                chat_id=message.chat.id,
+            )
     except AppError as exc:
         logger.warning(
             "llm_request_failed",
@@ -931,6 +996,9 @@ async def _handle_digest(
                 thread_id=getattr(message, "message_thread_id", None),
                 request=request,
                 exclude_message_id=message.message_id,
+                requester_user_id=(
+                    message.from_user.id if message.from_user else None
+                ),
             )
         sent = await _safe_reply(message, answer)
         await _store_assistant_safe(
@@ -1172,6 +1240,9 @@ async def handle_message(
     digest_service: DigestService | None = None,
     intent_router: IntentRouter | None = None,
     video_summary_service: VideoSummaryService | None = None,
+    memory_service: MemoryService | None = None,
+    privacy_service: PrivacyService | None = None,
+    owner_id: int = 0,
 ) -> None:
     if should_ignore_sender(message) or is_command(message):
         return
@@ -1198,6 +1269,7 @@ async def handle_message(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
         )
         return
 
@@ -1220,6 +1292,37 @@ async def handle_message(
     guarded = intent_router is not None and intent_router.is_guarded(prompt_text)
 
     try:
+        # 0. Приватность и явные команды памяти — раньше всех остальных фич.
+        if privacy_service is not None and privacy_service.enabled:
+            privacy_request = privacy_service.parse(
+                prompt_text,
+                has_reply=message.reply_to_message is not None,
+            )
+            if privacy_request is not None:
+                await execute_privacy_request(
+                    message,
+                    privacy_request,
+                    privacy_service=privacy_service,
+                    db=db,
+                    app_config=app_config,
+                    owner_id=owner_id,
+                )
+                return
+
+        if _memory_enabled(memory_service):
+            assert memory_service is not None
+            if memory_service.is_show_request(prompt_text):
+                await handle_memory_show(message, memory_service=memory_service)
+                return
+            fact = memory_service.extract_remember(prompt_text)
+            if fact is not None:
+                await handle_memory_remember(
+                    message,
+                    fact=fact,
+                    memory_service=memory_service,
+                )
+                return
+
         # 1. Явный дайджест. Guard не даёт сработать на «что такое дайджест?» и т.п.
         if (
             digest_match is not None
@@ -1270,6 +1373,7 @@ async def handle_message(
                 db=db,
                 app_config=app_config,
                 bot_identity=bot_identity,
+                memory_service=memory_service,
             )
             return
 
@@ -1286,6 +1390,7 @@ async def handle_message(
                     db=db,
                     app_config=app_config,
                     bot_identity=bot_identity,
+                    memory_service=memory_service,
                 )
             return
 
@@ -1388,6 +1493,7 @@ async def handle_message(
             db=db,
             app_config=app_config,
             bot_identity=bot_identity,
+            memory_service=memory_service,
         )
     except Exception as exc:
         logger.exception("message_handling_failed", extra={"chat_id": message.chat.id})
