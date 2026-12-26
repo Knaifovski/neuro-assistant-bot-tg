@@ -25,6 +25,14 @@ def test_load_example_config() -> None:
         == config.vision.max_frame_source_kb * 1024
     )
     assert config.web.enabled
+    assert config.video_summary.enabled
+    assert config.video_summary.trigger_phrases
+    assert config.video_summary.max_duration_minutes == 120
+    assert config.video_summary.max_audio_size_mb == 300
+    assert config.video_summary.chunk_seconds <= 115
+    assert config.video_summary.max_audio_size_bytes == (
+        config.video_summary.max_audio_size_mb * 1024 * 1024
+    )
     assert config.music.enabled
     assert config.music.trigger_phrases
     assert config.context.buffer_size > 0

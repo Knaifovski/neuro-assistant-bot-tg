@@ -28,6 +28,7 @@ _PROGRESS_RE = re.compile(
 )
 _TRAILING_PUNCT = ".,;:!?)]}>»\"'"
 _VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi"}
+_AUDIO_EXTENSIONS = {".webm", ".m4a", ".mp3", ".opus", ".ogg", ".aac", ".wav", ".mp4"}
 _IGNORED_EXTENSIONS = {".part", ".ytdl", ".temp", ".json", ".jpg", ".jpeg", ".webp", ".png", ".txt"}
 _AUDIO_ESTIMATE_BYTES = 5 * 1024 * 1024
 
@@ -236,6 +237,29 @@ class FormatSelection:
     estimated_size: int | None
 
 
+def select_audio_selector(
+    info: dict[str, Any],
+    *,
+    preferred_audio_languages: Sequence[str] = ("ru",),
+) -> str:
+    """Селектор только аудиодорожки с тем же приоритетом языков, что и у видео."""
+
+    raw_formats = info.get("formats") or []
+    formats = [
+        fmt
+        for fmt in raw_formats
+        if isinstance(fmt, dict) and fmt.get("url")
+    ]
+    if not formats and info.get("url"):
+        formats = [info]
+    audio = _best_audio(formats, info, preferred_audio_languages)
+    if audio is not None:
+        format_id = str(audio.get("format_id") or "")
+        if format_id:
+            return format_id
+    return "bestaudio/best"
+
+
 def select_format(
     info: dict[str, Any],
     *,
@@ -349,6 +373,17 @@ class DownloadedMedia:
     duration: int | None
     width: int | None
     height: int | None
+
+    @property
+    def size_bytes(self) -> int:
+        return self.path.stat().st_size
+
+
+@dataclass(frozen=True)
+class DownloadedAudioTrack:
+    path: Path
+    title: str
+    duration: int | None
 
     @property
     def size_bytes(self) -> int:
@@ -511,7 +546,7 @@ class MediaService:
 
         return data
 
-    async def probe(self, url: str) -> MediaInfo:
+    async def _probe_raw(self, url: str) -> dict[str, Any]:
         command = self._base_command() + [
             "--dump-single-json",
             "--skip-download",
@@ -519,9 +554,20 @@ class MediaService:
         ]
         raw = await self._run_capture(command, timeout=self._config.probe_timeout_seconds)
         info = self._parse_probe_output(raw)
-
         if info.get("is_live"):
             raise MediaError("прямые трансляции не поддерживаются")
+        return info
+
+    @staticmethod
+    def _metadata(info: dict[str, Any]) -> tuple[str, int | None]:
+        title_raw = info.get("title") or info.get("description") or "Видео"
+        title = " ".join(str(title_raw).split()) or "Видео"
+        duration_raw = info.get("duration")
+        duration = int(duration_raw) if isinstance(duration_raw, (int, float)) else None
+        return title, duration
+
+    async def probe(self, url: str) -> MediaInfo:
+        info = await self._probe_raw(url)
 
         selection = select_format(
             info,
@@ -530,11 +576,7 @@ class MediaService:
             preferred_audio_languages=self._config.preferred_audio_languages,
         )
 
-        title_raw = info.get("title") or info.get("description") or "Видео"
-        title = " ".join(str(title_raw).split()) or "Видео"
-
-        duration_raw = info.get("duration")
-        duration = int(duration_raw) if isinstance(duration_raw, (int, float)) else None
+        title, duration = self._metadata(info)
 
         selected = selection.video or info
         width = _width(selected) or _width(info) or None
@@ -558,6 +600,29 @@ class MediaService:
             width=width,
             height=height,
             selector=selection.selector,
+        )
+
+    async def probe_audio(self, url: str) -> MediaInfo:
+        info = await self._probe_raw(url)
+        title, duration = self._metadata(info)
+        selector = select_audio_selector(
+            info,
+            preferred_audio_languages=self._config.preferred_audio_languages,
+        )
+        logger.info(
+            "media_probe_audio_ok",
+            extra={
+                "duration": duration,
+                "selector": selector,
+            },
+        )
+        return MediaInfo(
+            url=url,
+            title=title,
+            duration=duration,
+            width=None,
+            height=None,
+            selector=selector,
         )
 
     async def download(
@@ -699,6 +764,150 @@ class MediaService:
         video_files = [item for item in files if item.suffix.lower() in _VIDEO_EXTENSIONS]
         candidates = video_files or files
         return max(candidates, key=lambda item: item.stat().st_size)
+
+    @staticmethod
+    def _pick_audio_download_file(work_dir: Path) -> Path | None:
+        files = [
+            item
+            for item in work_dir.rglob("*")
+            if item.is_file()
+            and item.suffix.lower() not in _IGNORED_EXTENSIONS
+            and not item.name.endswith((".part", ".ytdl", ".temp"))
+        ]
+        if not files:
+            return None
+        audio_files = [item for item in files if item.suffix.lower() in _AUDIO_EXTENSIONS]
+        candidates = audio_files or files
+        return max(candidates, key=lambda item: item.stat().st_size)
+
+    async def download_audio(
+        self,
+        info: MediaInfo,
+        *,
+        max_bytes: int | None = None,
+        timeout_seconds: float | None = None,
+        progress: ProgressCallback | None = None,
+    ) -> DownloadedAudioTrack:
+        """Скачивает только аудиодорожку (без видео) для распознавания речи."""
+
+        limit_bytes = max_bytes or self._config.max_file_size_bytes
+        timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self._config.timeout_seconds
+        )
+        temp_dir = self._config.temp_dir
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            free_bytes = shutil.disk_usage(temp_dir).free
+        except OSError:
+            free_bytes = 0
+        if free_bytes and free_bytes < limit_bytes + 128 * 1024 * 1024:
+            raise MediaError("недостаточно свободного места на диске")
+
+        work_dir = temp_dir / uuid.uuid4().hex
+        work_dir.mkdir(parents=True, exist_ok=True)
+        output_template = str(work_dir / "%(id)s.%(ext)s")
+
+        command = self._base_command() + [
+            "--newline",
+            "--progress",
+            "--progress-template",
+            "download:PROGRESS:%(progress._percent_str)s",
+            "--max-filesize",
+            str(limit_bytes),
+            "-f",
+            info.selector or "bestaudio/best",
+            "-o",
+            output_template,
+            info.url,
+        ]
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+        except FileNotFoundError as exc:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            logger.error("ytdlp_not_found", extra={"path": self._config.ytdlp_path})
+            raise MediaError("yt-dlp не установлен") from exc
+
+        output_tail: list[str] = []
+
+        async def pump() -> None:
+            assert process.stdout is not None
+            while True:
+                raw_line = await process.stdout.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                output_tail.append(line)
+                if len(output_tail) > 40:
+                    output_tail.pop(0)
+                match = _PROGRESS_RE.search(line)
+                if match and progress is not None:
+                    try:
+                        await progress(min(100.0, float(match.group(1))))
+                    except Exception:
+                        logger.debug("media_progress_callback_failed", exc_info=True)
+            await process.wait()
+
+        try:
+            try:
+                await asyncio.wait_for(pump(), timeout=timeout)
+            except TimeoutError as exc:
+                process.kill()
+                await process.wait()
+                raise MediaTimeoutError(
+                    f"скачивание аудио превысило {timeout:g} сек"
+                ) from exc
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise
+
+        if process.returncode != 0:
+            tail = "\n".join(output_tail[-20:])
+            logger.warning(
+                "ytdlp_audio_download_failed",
+                extra={"returncode": process.returncode, "output": tail[-2000:]},
+            )
+            shutil.rmtree(work_dir, ignore_errors=True)
+            lowered = tail.lower()
+            if "max-filesize" in lowered or "larger than" in lowered or "too large" in lowered:
+                raise MediaTooLargeError(
+                    f"аудио больше {limit_bytes // (1024 * 1024)} МБ"
+                )
+            raise MediaError("не удалось скачать аудио")
+
+        downloaded_path = self._pick_audio_download_file(work_dir)
+        if downloaded_path is None:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise MediaError("yt-dlp не создал аудиофайл")
+
+        actual_size = downloaded_path.stat().st_size
+        if actual_size > limit_bytes:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise MediaTooLargeError(
+                f"аудио больше {limit_bytes // (1024 * 1024)} МБ"
+            )
+
+        logger.info(
+            "media_audio_download_ok",
+            extra={"size_bytes": actual_size, "file": downloaded_path.name},
+        )
+        return DownloadedAudioTrack(
+            path=downloaded_path,
+            title=info.title,
+            duration=info.duration,
+        )
 
     async def cleanup(self, work_dir: Path) -> None:
         try:

@@ -19,6 +19,7 @@ from src.middlewares.access import AccessMiddleware
 from src.middlewares.context import ContextMiddleware
 from src.middlewares.ratelimit import RateLimitMiddleware
 from src.services.access import AccessService
+from src.services.asr import ASRService
 from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestService
@@ -29,6 +30,7 @@ from src.services.media import MediaService
 from src.services.music import MusicService
 from src.services.ratelimit import RateLimiter
 from src.services.summaries import BotSummaryService
+from src.services.video_summary import VideoSummaryService
 from src.services.vision import VisionService
 from src.services.web import WebService
 from src.utils.errors import ConfigError
@@ -180,6 +182,17 @@ async def main() -> None:
         logger.info("ytdlp_ready", extra={"version": ytdlp_version})
 
     llm = LLMService(app_config.llm, env.deepseek_api_key)
+    asr = ASRService(
+        app_config.video_summary,
+        base_url=app_config.llm.base_url,
+        api_key=env.deepseek_api_key,
+    )
+    video_summary = VideoSummaryService(
+        app_config.video_summary,
+        media,
+        asr,
+        llm,
+    )
     vision = VisionService(
         app_config.vision,
         env.deepseek_api_key,
@@ -216,6 +229,7 @@ async def main() -> None:
         await bot.session.close()
         await database.close()
         await llm.close()
+        await asr.close()
         await vision.close()
         raise
 
@@ -261,6 +275,7 @@ async def main() -> None:
             "llm_service": llm,
             "vision_service": vision,
             "media_service": media,
+            "video_summary_service": video_summary,
             "web_service": web,
             "music_service": music,
             "rate_limiter": limiter,
@@ -324,6 +339,8 @@ async def main() -> None:
                 await runner.cleanup()
         with contextlib.suppress(Exception):
             await llm.close()
+        with contextlib.suppress(Exception):
+            await asr.close()
         with contextlib.suppress(Exception):
             await vision.close()
         with contextlib.suppress(Exception):

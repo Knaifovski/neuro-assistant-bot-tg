@@ -21,8 +21,9 @@ from src.services.intent import IntentDecision
 from src.services.media import DownloadedMedia
 from src.services.music import MusicService
 from src.services.summaries import BotSummaryService
+from src.services.video_summary import VideoSummaryRequest, VideoSummaryResult
 from src.services.web import WebPage
-from src.utils.errors import VisionError
+from src.utils.errors import VideoTooLongError, VisionError
 from src.utils.telegram import BotIdentity, detect_vision_media
 from src.utils.texts import (
     DETAIL_CALLBACK_PREFIX,
@@ -431,6 +432,137 @@ async def test_media_download_sends_video_and_cleans_up(
 
     history = await database.get_history(100, limit=10)
     assert history[-1].text == "[Видео: Test video]"
+
+
+class FakeVideoSummaryService:
+    def __init__(
+        self,
+        *,
+        accept: bool = True,
+        error: Exception | None = None,
+        summary: str = "Краткий пересказ",
+    ) -> None:
+        self.request = (
+            VideoSummaryRequest(url="https://youtu.be/abc") if accept else None
+        )
+        self.error = error
+        self.summary = summary
+        self.extracted: list[str] = []
+        self.calls: list[str] = []
+
+    def extract_request(self, text: str) -> VideoSummaryRequest | None:
+        self.extracted.append(text)
+        return self.request
+
+    async def summarize(self, url: str, *, progress=None) -> VideoSummaryResult:
+        self.calls.append(url)
+        if progress is not None:
+            await progress("download", 0, 0)
+            await progress("transcribe", 0, 2)
+            await progress("transcribe", 1, 2)
+            await progress("transcribe", 2, 2)
+            await progress("summarize", 0, 0)
+        if self.error is not None:
+            raise self.error
+        return VideoSummaryResult(
+            title="Test video",
+            duration=30,
+            summary=self.summary,
+            chunks=2,
+            transcript_chars=100,
+        )
+
+
+async def test_handle_message_routes_tldr_link_to_video_summary(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    video = FakeVideoSummaryService()
+    message = FakeMessage("tl dr https://youtu.be/abc", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        video_summary_service=video,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert video.calls == ["https://youtu.be/abc"]
+    assert video.extracted == ["tl dr https://youtu.be/abc"]
+    assert llm.calls == []
+    assert message.replies[0].text == "Краткий пересказ"
+    assert any("Скачиваю аудиодорожку" in text for text in message.replies[0].edits)
+    assert any("Распознаю речь: 2/2" in text for text in message.replies[0].edits)
+    history = await database.get_history(100, limit=10)
+    assert history[-1].text == "Краткий пересказ"
+
+
+async def test_plain_video_link_still_downloads_video(
+    tmp_path: Path,
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    video_path = tmp_path / "work" / "video.mp4"
+    video_path.parent.mkdir()
+    video_path.write_bytes(b"x" * 1024)
+    media = FakeMediaService(video_path)
+    video = FakeVideoSummaryService(accept=False)
+    message = FakeMessage("https://youtu.be/abc", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=FakeLLM(),  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=media,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        video_summary_service=video,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert video.calls == []
+    assert message.videos
+    assert message.videos[0]["caption"] == "Test video"
+
+
+async def test_video_summary_error_is_reported(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    video = FakeVideoSummaryService(
+        error=VideoTooLongError("видео длиннее 120 мин — не смогу пересказать")
+    )
+    message = FakeMessage("tl dr https://youtu.be/abc", message_id=10)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=FakeLLM(),  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        video_summary_service=video,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert "видео длиннее 120 мин" in message.replies[0].text
 
 
 class FakeWebService:
