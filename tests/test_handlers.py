@@ -1706,9 +1706,20 @@ async def test_group_message_with_assistant_name_is_answered(
     database: Database,
 ) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = config.model_copy(
+        update={
+            "llm": config.llm.model_copy(
+                update={
+                    "assistant_name": "ТестБот",
+                    "assistant_aliases": ["ТестАлиас"],
+                    "respond_to_name": True,
+                }
+            ),
+        }
+    )
     context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
-    message = FakeMessage("Сашка, привет")
+    message = FakeMessage("ТестБот, привет")
     message.chat = SimpleNamespace(id=100, type="group")
 
     await handle_message(
@@ -1734,12 +1745,18 @@ async def test_group_message_with_assistant_name_is_ignored_when_disabled(
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     config = config.model_copy(
         update={
-            "llm": config.llm.model_copy(update={"respond_to_name": False}),
+            "llm": config.llm.model_copy(
+                update={
+                    "assistant_name": "ТестБот",
+                    "assistant_aliases": ["ТестАлиас"],
+                    "respond_to_name": False,
+                }
+            ),
         }
     )
     context = ContextService(database, config.llm, config.context)
     llm = FakeLLM()
-    message = FakeMessage("Сашка, привет")
+    message = FakeMessage("ТестБот, привет")
     message.chat = SimpleNamespace(id=100, type="group")
 
     await handle_message(

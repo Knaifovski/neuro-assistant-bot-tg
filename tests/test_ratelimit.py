@@ -126,7 +126,11 @@ async def test_name_trigger_counts_toward_rate_limit() -> None:
         BotIdentity(id=2, username="TestBot"),
         owner_id=999,
         config=RateLimitConfig(requests_per_minute=1),
-        llm_config=LLMConfig(respond_to_name=True),
+        llm_config=LLMConfig(
+            assistant_name="ТестБот",
+            assistant_aliases=["ТестАлиас"],
+            respond_to_name=True,
+        ),
     )
     handled: list[int] = []
 
@@ -134,8 +138,8 @@ async def test_name_trigger_counts_toward_rate_limit() -> None:
         handled.append(event.message_id)
 
     plain = make_group_text_message(1, "просто болтаем")
-    first = make_group_text_message(2, "Сашка, привет")
-    second = make_group_text_message(3, "Саня, ещё раз")
+    first = make_group_text_message(2, "ТестБот, привет")
+    second = make_group_text_message(3, "ТестАлиас, ещё раз")
 
     await middleware(handler, plain, {})
     assert await middleware(handler, first, {}) is None
@@ -153,15 +157,19 @@ async def test_name_trigger_disabled_is_not_rate_limited() -> None:
         BotIdentity(id=2, username="TestBot"),
         owner_id=999,
         config=RateLimitConfig(requests_per_minute=1),
-        llm_config=LLMConfig(respond_to_name=False),
+        llm_config=LLMConfig(
+            assistant_name="ТестБот",
+            assistant_aliases=["ТестАлиас"],
+            respond_to_name=False,
+        ),
     )
     handled: list[int] = []
 
     async def handler(event, data):
         handled.append(event.message_id)
 
-    first = make_group_text_message(1, "Сашка, привет")
-    second = make_group_text_message(2, "Саня, ещё раз")
+    first = make_group_text_message(1, "ТестБот, привет")
+    second = make_group_text_message(2, "ТестАлиас, ещё раз")
 
     assert await middleware(handler, first, {}) is None
     assert await middleware(handler, second, {}) is None

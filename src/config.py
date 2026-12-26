@@ -58,6 +58,8 @@ class LLMConfig(BaseModel):
     respond_to_name: bool = True
     assistant_aliases: list[str] = Field(
         default_factory=lambda: [
+            "Саша",
+            "Саш",
             "Сашенька",
             "Санечек",
             "Санёчек",
