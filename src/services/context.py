@@ -323,6 +323,7 @@ class ContextService:
         replied_author: str | None = None,
         replied_is_bot: bool = False,
         user_memory: str | None = None,
+        extra_system: str | None = None,
     ) -> BuiltPrompt:
         system_prompt = self._build_system_prompt(bot_identity)
         memory_text = (user_memory or "").strip()
@@ -364,6 +365,9 @@ class ContextService:
             system_prompt = f"{system_prompt}\n\n{_HISTORY_INSTRUCTION}"
         if history_lines or replied_text or current_author or replied_author:
             system_prompt = f"{system_prompt}\n\n{_AUTHOR_INSTRUCTION}"
+        extra_system_text = (extra_system or "").strip()
+        if extra_system_text:
+            system_prompt = f"{system_prompt}\n\n{extra_system_text}"
 
         sections: list[str] = []
         if memory_text:

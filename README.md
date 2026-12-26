@@ -218,6 +218,7 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 | `logging` | уровень, каталог, ротация файла |
 | `health` | адрес/порт HTTP-эндпоинта, TTL кэша LLM ping |
 | `access` | TTL кэша проверки присутствия владельца |
+| `reactions` | реакции-эмодзи к коротким ответам LLM: `enabled`, `chat_ids`, `cooldown_seconds` |
 | `detailed_callback_ttl_seconds` | TTL кнопки «Подробнее» (600 сек) |
 
 Важные замечания:
@@ -487,8 +488,12 @@ python -m src.main
   `max_output_tokens_short`, `persona_prompt`, `system_prompt`, `detailed_suffix`
   переопределяют новые дефолты — сверьте их с `config.example.yaml`.
 - **Новые секции:** `vision`, `video_summary`, `web`, `music`, `intent_router`,
-  `rate_limit`, `health`, `access`, `memory`, `privacy` при отсутствии возьмут значения
-  по умолчанию, но лучше прописать явно.
+  `rate_limit`, `health`, `access`, `memory`, `privacy`, `reactions` при отсутствии
+  возьмут значения по умолчанию, но лучше прописать явно.
+- **Реакции:** новая секция `reactions` (по умолчанию `enabled: false`): бот может
+  поставить одну реакцию-эмодзи на сообщение пользователя, когда это уместно по
+  мнению LLM. `chat_ids` — whitelist чатов (пусто — все доступные боту чаты),
+  `cooldown_seconds` — минимальный интервал между реакциями в одном чате (300 сек).
 - **Память:** новая секция `memory` (включена по умолчанию): `scope`
   (`per_chat_user` — память в пределах чата, `per_user` — общая на пользователя),
   `max_chars` (2000), `auto_update_messages` (10), `auto_update_hours` (24),

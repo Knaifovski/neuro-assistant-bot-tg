@@ -2,15 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from src.config import LLMConfig
+from src.services.reactions import extract_reaction_marker
 from src.utils.errors import LLMError, LLMTimeoutError
 from src.utils.text import truncate_text
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class LLMReply:
+    text: str
+    reaction: str | None = None
 
 
 class LLMService:
@@ -94,7 +102,12 @@ class LLMService:
             raise LLMError("некорректный ответ LLM")
         return data
 
-    async def complete(self, messages: list[dict[str, str]], *, detailed: bool = False) -> str:
+    async def _complete_content(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        detailed: bool,
+    ) -> tuple[str, int, int]:
         max_tokens = (
             self._config.max_output_tokens_detailed
             if detailed
@@ -128,7 +141,17 @@ class LLMService:
                 "llm_response_hit_token_limit",
                 extra={"detailed": detailed, "max_tokens": max_tokens},
             )
+        return content, char_limit, max_tokens
 
+    def _finalize_answer(
+        self,
+        content: str,
+        *,
+        char_limit: int,
+        max_tokens: int,
+        detailed: bool,
+        has_reaction: bool | None = None,
+    ) -> str:
         answer = truncate_text(content, char_limit)
         if len(content.strip()) > char_limit:
             logger.info(
@@ -139,11 +162,49 @@ class LLMService:
                     "limit": char_limit,
                 },
             )
-        logger.debug(
-            "llm_completed",
-            extra={"detailed": detailed, "chars": len(answer), "max_tokens": max_tokens},
-        )
+        extra: dict[str, Any] = {
+            "detailed": detailed,
+            "chars": len(answer),
+            "max_tokens": max_tokens,
+        }
+        if has_reaction is not None:
+            extra["has_reaction"] = has_reaction
+        logger.debug("llm_completed", extra=extra)
         return answer
+
+    async def complete(self, messages: list[dict[str, str]], *, detailed: bool = False) -> str:
+        content, char_limit, max_tokens = await self._complete_content(
+            messages,
+            detailed=detailed,
+        )
+        return self._finalize_answer(
+            content,
+            char_limit=char_limit,
+            max_tokens=max_tokens,
+            detailed=detailed,
+        )
+
+    async def complete_with_reaction(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        detailed: bool = False,
+    ) -> LLMReply:
+        content, char_limit, max_tokens = await self._complete_content(
+            messages,
+            detailed=detailed,
+        )
+        clean_text, reaction = extract_reaction_marker(content)
+        if not clean_text:
+            raise LLMError("LLM вернул пустой ответ")
+        answer = self._finalize_answer(
+            clean_text,
+            char_limit=char_limit,
+            max_tokens=max_tokens,
+            detailed=detailed,
+            has_reaction=reaction is not None,
+        )
+        return LLMReply(text=answer, reaction=reaction)
 
     async def complete_raw(
         self,

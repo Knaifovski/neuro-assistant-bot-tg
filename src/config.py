@@ -911,6 +911,16 @@ class MemoryConfig(BaseModel):
         return value.strip()
 
 
+class ReactionsConfig(BaseModel):
+    """Реакции-эмодзи к коротким ответам LLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    chat_ids: list[int] = Field(default_factory=list)
+    cooldown_seconds: int = Field(default=300, ge=0, le=86400)
+
+
 class PrivacyConfig(BaseModel):
     """Очистка контекста по запросу пользователя."""
 
@@ -948,6 +958,7 @@ class AppConfig(BaseModel):
     access: AccessConfig = Field(default_factory=AccessConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+    reactions: ReactionsConfig = Field(default_factory=ReactionsConfig)
     detailed_callback_ttl_seconds: int = Field(default=600, gt=0, le=86400)
 
     @model_validator(mode="after")

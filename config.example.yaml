@@ -502,5 +502,13 @@ health:
 access:
   owner_check_ttl_seconds: 300
 
+reactions:
+  # Реакция-эмодзи к короткому ответу LLM, когда это уместно по мнению модели.
+  enabled: false
+  # Пусто — во всех доступных боту чатах; иначе только в перечисленных chat_id.
+  chat_ids: []
+  # Минимальный интервал между реакциями бота в одном чате (сек).
+  cooldown_seconds: 300
+
 # F-LLM-4: TTL inline-кнопки «Подробнее».
 detailed_callback_ttl_seconds: 600

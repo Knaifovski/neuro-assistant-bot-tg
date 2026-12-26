@@ -31,6 +31,7 @@ from src.services.memory import MemoryService
 from src.services.music import MusicService
 from src.services.privacy import PrivacyService
 from src.services.ratelimit import RateLimiter
+from src.services.reactions import ReactionService
 from src.services.summaries import BotSummaryService
 from src.services.video_summary import VideoSummaryService
 from src.services.vision import VisionService
@@ -238,6 +239,7 @@ async def main() -> None:
         digest_service=digest,
     )
     intent_router = IntentRouter(llm, app_config.intent_router)
+    reactions = ReactionService(app_config.reactions)
 
     session = AiohttpSession(timeout=max(60.0, app_config.media.timeout_seconds))
     bot = Bot(token=env.bot_token, session=session)
@@ -305,6 +307,7 @@ async def main() -> None:
             "video_summary_service": video_summary,
             "web_service": web,
             "music_service": music,
+            "reaction_service": reactions,
             "rate_limiter": limiter,
             "health_service": health,
         }

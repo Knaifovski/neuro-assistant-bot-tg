@@ -9,7 +9,7 @@ from typing import Any
 
 from aiogram import Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.types import FSInputFile, Message
+from aiogram.types import FSInputFile, Message, ReactionTypeEmoji
 
 from src.config import AppConfig
 from src.handlers.callback import detail_keyboard
@@ -34,6 +34,7 @@ from src.services.music import (
     MusicTooLarge,
 )
 from src.services.privacy import PrivacyService
+from src.services.reactions import ReactionService
 from src.services.video_summary import VideoSummaryService
 from src.services.vision import VisionService, detect_image_mime
 from src.services.web import WebPage, WebService, extract_first_url
@@ -64,6 +65,7 @@ from src.utils.texts import (
     MUSIC_DOWNLOADING_TEMPLATE,
     MUSIC_EMPTY_QUERY_TEMPLATE,
     MUSIC_SEARCHING_TEXT,
+    REACTIONS_PROMPT,
     UNSUPPORTED_MEDIA_TEXT,
     VIDEO_SUMMARY_DOWNLOADING_TEXT,
     VIDEO_SUMMARY_PROBE_TEXT,
@@ -139,6 +141,44 @@ async def _reply_fallback(user_message: Message, exc: BaseException) -> None:
         await user_message.reply(text)
     except TelegramAPIError:
         logger.warning("fallback_reply_failed", exc_info=True)
+
+
+async def _apply_reaction(
+    user_message: Message,
+    emoji: str,
+    reaction_service: ReactionService,
+) -> None:
+    if not reaction_service.try_acquire(user_message.chat.id):
+        return
+    try:
+        await user_message.react(reaction=[ReactionTypeEmoji(emoji=emoji)])
+    except TelegramAPIError:
+        logger.warning(
+            "message_reaction_failed",
+            extra={
+                "chat_id": user_message.chat.id,
+                "message_id": user_message.message_id,
+            },
+            exc_info=True,
+        )
+        return
+    except Exception:
+        logger.exception(
+            "message_reaction_unexpected_error",
+            extra={
+                "chat_id": user_message.chat.id,
+                "message_id": user_message.message_id,
+            },
+        )
+        return
+    logger.info(
+        "message_reaction_set",
+        extra={
+            "chat_id": user_message.chat.id,
+            "message_id": user_message.message_id,
+            "emoji": emoji,
+        },
+    )
 
 
 async def _safe_reply(user_message: Message, text: str) -> Message | None:
@@ -833,6 +873,7 @@ async def _handle_llm(
     extra_context: str | None = None,
     bot_identity: BotIdentity | None = None,
     memory_service: MemoryService | None = None,
+    reaction_service: ReactionService | None = None,
 ) -> None:
     prompt_text = _strip_self_mention(text, bot_identity)
     user_id = message.from_user.id if message.from_user else None
@@ -874,6 +915,11 @@ async def _handle_llm(
                 )
             )
     detailed = is_detailed_request(text) or is_detailed_request(prompt_text)
+    reactions_active = (
+        reaction_service is not None
+        and reaction_service.enabled
+        and reaction_service.allows_chat(message.chat.id)
+    )
 
     try:
         async with typing_indicator(message.bot, message.chat.id):
@@ -928,6 +974,7 @@ async def _handle_llm(
                 replied_author=replied_author,
                 replied_is_bot=replied_is_bot,
                 user_memory=memory_text,
+                extra_system=REACTIONS_PROMPT if reactions_active else None,
             )
             detailed_prompt = context_service.build_messages(
                 history=history,
@@ -941,7 +988,16 @@ async def _handle_llm(
                 replied_is_bot=replied_is_bot,
                 user_memory=memory_text,
             )
-            answer = await llm_service.complete(short_prompt.messages, detailed=False)
+            reaction: str | None = None
+            if reactions_active:
+                reply = await llm_service.complete_with_reaction(
+                    short_prompt.messages,
+                    detailed=False,
+                )
+                answer = reply.text
+                reaction = reply.reaction
+            else:
+                answer = await llm_service.complete(short_prompt.messages, detailed=False)
 
             request_id = await db.create_detailed_request(
                 chat_id=message.chat.id,
@@ -964,8 +1020,11 @@ async def _handle_llm(
                     "chat_id": message.chat.id,
                     "user_id": message.from_user.id if message.from_user else None,
                     "chars": len(answer),
+                    "has_reaction": reaction is not None,
                 },
             )
+            if reactions_active and reaction and reaction_service is not None:
+                await _apply_reaction(message, reaction, reaction_service)
             await _schedule_memory_update(
                 memory_service,
                 user_id=user_id,
@@ -1234,6 +1293,7 @@ async def handle_message(
     video_summary_service: VideoSummaryService | None = None,
     memory_service: MemoryService | None = None,
     privacy_service: PrivacyService | None = None,
+    reaction_service: ReactionService | None = None,
     owner_id: int = 0,
 ) -> None:
     if should_ignore_sender(message) or is_command(message):
@@ -1387,6 +1447,7 @@ async def handle_message(
                     app_config=app_config,
                     bot_identity=bot_identity,
                     memory_service=memory_service,
+                    reaction_service=reaction_service,
                 )
             return
 
@@ -1488,6 +1549,7 @@ async def handle_message(
             app_config=app_config,
             bot_identity=bot_identity,
             memory_service=memory_service,
+            reaction_service=reaction_service,
         )
     except Exception as exc:
         logger.exception("message_handling_failed", extra={"chat_id": message.chat.id})

@@ -61,6 +61,78 @@ async def test_detailed_answer_uses_detailed_limits() -> None:
     assert len(answer) == 1000
 
 
+async def test_complete_with_reaction_extracts_marker_before_truncation() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "a" * 700 + "\n[[react:🤣]]"}}
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_with_reaction(
+            [{"role": "user", "content": "hi"}]
+        )
+    finally:
+        await client.aclose()
+
+    assert reply.reaction == "🤣"
+    assert len(reply.text) == 600
+    assert "[[" not in reply.text
+
+
+async def test_complete_with_reaction_drops_invalid_emoji_marker() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Ответ.\n[[react:😂]]"}}]},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_with_reaction(
+            [{"role": "user", "content": "hi"}]
+        )
+    finally:
+        await client.aclose()
+
+    assert reply.text == "Ответ."
+    assert reply.reaction is None
+
+
+async def test_complete_with_reaction_rejects_marker_only_answer() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "[[react:🔥]]"}}]},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        with pytest.raises(LLMError, match="пустой"):
+            await service.complete_with_reaction(
+                [{"role": "user", "content": "hi"}]
+            )
+    finally:
+        await client.aclose()
+
+
 async def test_complete_raw_does_not_truncate() -> None:
     seen: dict[str, object] = {}
 

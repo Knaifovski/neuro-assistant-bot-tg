@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.config import load_config
+from src.config import ReactionsConfig, load_config
 from src.handlers.commands import handle_forget, handle_memory, handle_remember
 from src.handlers.message import (
     _handle_llm,
@@ -19,10 +19,12 @@ from src.services.context import ContextService
 from src.services.database import Database
 from src.services.digest import DigestService
 from src.services.intent import IntentDecision
+from src.services.llm import LLMReply
 from src.services.media import DownloadedMedia
 from src.services.memory import MemoryService
 from src.services.music import MusicService
 from src.services.privacy import PrivacyService
+from src.services.reactions import ReactionService
 from src.services.summaries import BotSummaryService
 from src.services.video_summary import VideoSummaryRequest, VideoSummaryResult
 from src.services.web import WebPage
@@ -33,6 +35,7 @@ from src.utils.texts import (
     HELP_TEXT,
     MEMORY_GROUP_EMPTY_TEXT,
     MEMORY_GROUP_OFF_TEXT,
+    REACTIONS_PROMPT,
     UNSUPPORTED_MEDIA_TEXT,
     VISION_MEDIA_DOWNLOAD_FAILED_TEXT,
     VISION_MEDIA_FAILED_TEXT,
@@ -104,12 +107,19 @@ class FakeMessage:
         self.replies: list[FakeSentMessage] = []
         self.reply_kwargs: list[dict] = []
         self.videos: list[dict] = []
+        self.reactions: list[list[str]] = []
+        self.react_error: Exception | None = None
 
     async def reply(self, text: str, **kwargs):
         sent = FakeSentMessage(text)
         self.replies.append(sent)
         self.reply_kwargs.append(kwargs)
         return sent
+
+    async def react(self, reaction=None, **kwargs):
+        if self.react_error is not None:
+            raise self.react_error
+        self.reactions.append([item.emoji for item in (reaction or [])])
 
     async def reply_video(self, file, **kwargs):
         self.videos.append({"file": file, **kwargs})
@@ -119,12 +129,26 @@ class FakeMessage:
 class FakeLLM:
     def __init__(self) -> None:
         self.calls: list[tuple[list[dict], bool]] = []
+        self.reaction_calls: list[tuple[list[dict], bool]] = []
         self.raw_calls: list[list[dict]] = []
         self.raw_response = "Сводка чата"
+        self.reaction: str | None = None
 
     async def complete(self, messages, *, detailed: bool = False) -> str:
         self.calls.append((messages, detailed))
         return "Подробный ответ" if detailed else "Короткий ответ"
+
+    async def complete_with_reaction(
+        self,
+        messages,
+        *,
+        detailed: bool = False,
+    ) -> LLMReply:
+        self.reaction_calls.append((messages, detailed))
+        return LLMReply(
+            text="Подробный ответ" if detailed else "Короткий ответ",
+            reaction=self.reaction,
+        )
 
     async def complete_raw(
         self,
@@ -382,6 +406,201 @@ async def test_self_mention_is_stripped_from_prompt(database: Database) -> None:
     assert "привет сашка" in user_content
     assert "@TestBot" in system_content
     assert "Сашка" in system_content
+
+
+async def test_short_answer_sets_llm_reaction(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                cooldown_seconds=0,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = "🤣"
+    message = FakeMessage()
+    reaction_service = ReactionService(config.reactions)
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        reaction_service=reaction_service,
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.reactions == [["🤣"]]
+    assert llm.calls == []
+    assert llm.reaction_calls[-1][1] is False
+    system_content = llm.reaction_calls[-1][0][0]["content"]
+    assert REACTIONS_PROMPT in system_content
+
+    history = await database.get_history(100, limit=10)
+    assert history[-1].text == "Короткий ответ"
+
+
+async def test_short_answer_without_reaction_does_not_react(
+    database: Database,
+) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                cooldown_seconds=0,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = None
+    message = FakeMessage()
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        reaction_service=ReactionService(config.reactions),
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.reactions == []
+    assert llm.reaction_calls
+
+
+async def test_reaction_respects_chat_whitelist(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                chat_ids=[999],
+                cooldown_seconds=0,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = "🤣"
+    message = FakeMessage()
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        reaction_service=ReactionService(config.reactions),
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.reactions == []
+    assert llm.reaction_calls == []
+    assert llm.calls
+    assert REACTIONS_PROMPT not in llm.calls[-1][0][0]["content"]
+
+
+async def test_reaction_respects_cooldown(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                cooldown_seconds=300,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = "🤣"
+    reaction_service = ReactionService(config.reactions)
+
+    first = FakeMessage(message_id=10)
+    second = FakeMessage(message_id=11)
+    for message in (first, second):
+        await _handle_llm(
+            message,
+            text="Привет",
+            context_service=context,
+            llm_service=llm,  # type: ignore[arg-type]
+            db=database,
+            app_config=config,
+            reaction_service=reaction_service,
+        )
+
+    assert first.reactions == [["🤣"]]
+    assert second.reactions == []
+
+
+async def test_reaction_failure_does_not_break_reply(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                cooldown_seconds=0,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = "🤣"
+    message = FakeMessage()
+    message.react_error = RuntimeError("reaction failed")
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        reaction_service=ReactionService(config.reactions),
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.reactions == []
+
+
+async def test_detailed_answer_does_not_reaction(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                cooldown_seconds=0,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = "🤣"
+    message = FakeMessage("Расскажи подробнее")
+
+    await _handle_llm(
+        message,
+        text="Расскажи подробнее",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        reaction_service=ReactionService(config.reactions),
+    )
+
+    assert message.replies[0].text == "Подробный ответ"
+    assert message.reactions == []
+    assert llm.reaction_calls == []
+    assert llm.calls[-1][1] is True
 
 
 class FakeMediaService:

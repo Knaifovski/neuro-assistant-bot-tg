@@ -53,6 +53,31 @@ def test_load_example_config() -> None:
     assert config.rate_limit.requests_per_minute > 0
     assert config.detailed_callback_ttl_seconds > 0
     assert config.llm.respond_to_name is True
+    assert config.reactions.enabled is False
+    assert config.reactions.chat_ids == []
+    assert config.reactions.cooldown_seconds == 300
+
+
+def test_reactions_defaults_disabled(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("llm:\n  model: deepseek-chat\n", encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.reactions.enabled is False
+    assert config.reactions.chat_ids == []
+    assert config.reactions.cooldown_seconds == 300
+
+
+def test_reactions_reject_negative_cooldown(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "reactions:\n  enabled: true\n  cooldown_seconds: -1\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="cooldown_seconds"):
+        load_config(path)
 
 
 def test_respond_to_name_defaults_to_true(tmp_path: Path) -> None:
