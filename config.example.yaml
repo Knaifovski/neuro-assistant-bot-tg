@@ -109,9 +109,9 @@ video_summary:
     - "о чём видео"
     - "о чем видео"
   # Видео длиннее лимита не обрабатываются.
-  max_duration_minutes: 60
+  max_duration_minutes: 120
   # Максимальный размер скачиваемой аудиодорожки (не всего видео).
-  max_audio_size_mb: 200
+  max_audio_size_mb: 300
   # Аудио режется на Ogg Opus-фрагменты ≤ chunk_seconds (у DeepSeek ASR лимит 120 с).
   chunk_seconds: 110
   max_concurrent_chunks: 3

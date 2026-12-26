@@ -243,8 +243,8 @@ class VideoSummaryConfig(BaseModel):
     trigger_phrases: list[str] = Field(
         default_factory=_default_video_summary_triggers
     )
-    max_duration_minutes: int = Field(default=60, ge=1, le=600)
-    max_audio_size_mb: int = Field(default=200, gt=0, le=2000)
+    max_duration_minutes: int = Field(default=120, ge=1, le=600)
+    max_audio_size_mb: int = Field(default=300, gt=0, le=2000)
     # У DeepSeek ASR лимит 120 секунд на файл; оставляем запас.
     chunk_seconds: int = Field(default=110, ge=15, le=115)
     max_concurrent_chunks: int = Field(default=3, ge=1, le=10)

@@ -544,7 +544,7 @@ async def test_video_summary_error_is_reported(
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     context = ContextService(database, config.llm, config.context)
     video = FakeVideoSummaryService(
-        error=VideoTooLongError("видео длиннее 60 мин — не смогу пересказать")
+        error=VideoTooLongError("видео длиннее 120 мин — не смогу пересказать")
     )
     message = FakeMessage("tl dr https://youtu.be/abc", message_id=10)
 
@@ -562,7 +562,7 @@ async def test_video_summary_error_is_reported(
         app_config=config,
     )
 
-    assert "видео длиннее 60 мин" in message.replies[0].text
+    assert "видео длиннее 120 мин" in message.replies[0].text
 
 
 class FakeWebService:
