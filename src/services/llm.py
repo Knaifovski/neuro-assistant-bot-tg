@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,34 @@ logger = logging.getLogger(__name__)
 class LLMReply:
     text: str
     reaction: str | None = None
+    followup: str | None = None
+
+
+_SPLIT_MARKER_RE = re.compile(r"\[\[\s*split\s*\]\]", re.IGNORECASE)
+
+
+def extract_split_marker(text: str) -> tuple[str, str | None]:
+    """Делит короткий ответ на две реплики по маркеру [[split]].
+
+    Возвращает первую часть и вторую (или None). Маркеры вырезаются в любом случае:
+    если маркер не один или одна из частей пустая, остаётся одно сообщение.
+    """
+
+    raw = text or ""
+    matches = list(_SPLIT_MARKER_RE.finditer(raw))
+    if not matches:
+        return raw.strip(), None
+    if len(matches) == 1:
+        first = raw[: matches[0].start()].strip()
+        second = raw[matches[0].end() :].strip()
+        if first and second:
+            return first, second
+        return first or second, None
+    cleaned = _SPLIT_MARKER_RE.sub("", raw)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip(), None
 
 
 class LLMService:
@@ -184,6 +213,51 @@ class LLMService:
             detailed=detailed,
         )
 
+    def _parse_short_reply(
+        self,
+        content: str,
+        *,
+        char_limit: int,
+        max_tokens: int,
+        detailed: bool,
+    ) -> LLMReply:
+        clean_text, reaction = extract_reaction_marker(content)
+        first, followup = extract_split_marker(clean_text)
+        if not first and followup:
+            first, followup = followup, None
+        if not first:
+            raise LLMError("LLM вернул пустой ответ")
+        answer = self._finalize_answer(
+            first,
+            char_limit=char_limit,
+            max_tokens=max_tokens,
+            detailed=detailed,
+            has_reaction=reaction is not None,
+        )
+        followup_answer: str | None = None
+        if followup:
+            followup_answer = self._finalize_answer(
+                followup,
+                char_limit=char_limit,
+                max_tokens=max_tokens,
+                detailed=detailed,
+            )
+        return LLMReply(text=answer, reaction=reaction, followup=followup_answer)
+
+    async def complete_short(self, messages: list[dict[str, str]]) -> LLMReply:
+        """Короткий ответ диалога с разбором маркеров [[react:...]] и [[split]]."""
+
+        content, char_limit, max_tokens = await self._complete_content(
+            messages,
+            detailed=False,
+        )
+        return self._parse_short_reply(
+            content,
+            char_limit=char_limit,
+            max_tokens=max_tokens,
+            detailed=False,
+        )
+
     async def complete_with_reaction(
         self,
         messages: list[dict[str, str]],
@@ -194,17 +268,12 @@ class LLMService:
             messages,
             detailed=detailed,
         )
-        clean_text, reaction = extract_reaction_marker(content)
-        if not clean_text:
-            raise LLMError("LLM вернул пустой ответ")
-        answer = self._finalize_answer(
-            clean_text,
+        return self._parse_short_reply(
+            content,
             char_limit=char_limit,
             max_tokens=max_tokens,
             detailed=detailed,
-            has_reaction=reaction is not None,
         )
-        return LLMReply(text=answer, reaction=reaction)
 
     async def complete_raw(
         self,

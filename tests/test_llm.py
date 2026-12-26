@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from src.config import LLMConfig
-from src.services.llm import LLMService, truncate_text
+from src.services.llm import LLMService, extract_split_marker, truncate_text
 from src.utils.errors import LLMError, LLMTimeoutError
 
 
@@ -131,6 +131,86 @@ async def test_complete_with_reaction_rejects_marker_only_answer() -> None:
             )
     finally:
         await client.aclose()
+
+
+async def test_complete_with_reaction_extracts_split_and_reaction_markers() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "Да, я додик.\n[[split]]\nА ты лох ебаный.\n[[react:🤣]]"
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_with_reaction(
+            [{"role": "user", "content": "ты додик"}]
+        )
+    finally:
+        await client.aclose()
+
+    assert reply.text == "Да, я додик."
+    assert reply.followup == "А ты лох ебаный."
+    assert reply.reaction == "🤣"
+
+
+async def test_complete_short_splits_reply_and_truncates_parts() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "a" * 700 + "\n[[split]]\n" + "b" * 700}}
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_short(
+            [{"role": "user", "content": "ты додик"}]
+        )
+    finally:
+        await client.aclose()
+
+    assert len(reply.text) == 600
+    assert reply.followup is not None
+    assert len(reply.followup) == 600
+    assert "[[" not in reply.text
+    assert "[[" not in reply.followup
+
+
+def test_extract_split_marker() -> None:
+    assert extract_split_marker("Да, я додик.\n[[split]]\nА ты лох ебаный.") == (
+        "Да, я додик.",
+        "А ты лох ебаный.",
+    )
+    assert extract_split_marker("Обычный ответ.") == ("Обычный ответ.", None)
+    assert extract_split_marker("Раз [[ SPLIT ]] два") == ("Раз", "два")
+    assert extract_split_marker("Текст\n[[split]]") == ("Текст", None)
+    assert extract_split_marker("[[split]]\nПанч") == ("Панч", None)
+    assert extract_split_marker("[[split]]") == ("", None)
+    assert extract_split_marker("Раз [[split]] два [[split]] три") == (
+        "Раз два три",
+        None,
+    )
 
 
 async def test_complete_raw_does_not_truncate() -> None:

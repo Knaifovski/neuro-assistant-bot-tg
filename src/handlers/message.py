@@ -56,6 +56,7 @@ from src.utils.telegram import (
     unsupported_media_kind,
 )
 from src.utils.texts import (
+    BANTER_PROMPT,
     DETAIL_CALLBACK_PREFIX,
     HELP_TEXT,
     MEDIA_DEFAULT_TITLE,
@@ -66,6 +67,7 @@ from src.utils.texts import (
     MUSIC_EMPTY_QUERY_TEMPLATE,
     MUSIC_SEARCHING_TEXT,
     REACTIONS_PROMPT,
+    SPLIT_REPLY_PROMPT,
     UNSUPPORTED_MEDIA_TEXT,
     VIDEO_SUMMARY_DOWNLOADING_TEXT,
     VIDEO_SUMMARY_PROBE_TEXT,
@@ -946,6 +948,7 @@ async def _handle_llm(
                     replied_author=replied_author,
                     replied_is_bot=replied_is_bot,
                     user_memory=memory_text,
+                    extra_system=BANTER_PROMPT,
                 )
                 answer = await llm_service.complete(prompt.messages, detailed=True)
                 sent = await message.reply(answer)
@@ -963,6 +966,9 @@ async def _handle_llm(
                 )
                 return
 
+            short_extra_parts = [BANTER_PROMPT, SPLIT_REPLY_PROMPT]
+            if reactions_active:
+                short_extra_parts.append(REACTIONS_PROMPT)
             short_prompt = context_service.build_messages(
                 history=history,
                 current_text=prompt_text,
@@ -974,7 +980,7 @@ async def _handle_llm(
                 replied_author=replied_author,
                 replied_is_bot=replied_is_bot,
                 user_memory=memory_text,
-                extra_system=REACTIONS_PROMPT if reactions_active else None,
+                extra_system="\n\n".join(short_extra_parts),
             )
             detailed_prompt = context_service.build_messages(
                 history=history,
@@ -987,8 +993,10 @@ async def _handle_llm(
                 replied_author=replied_author,
                 replied_is_bot=replied_is_bot,
                 user_memory=memory_text,
+                extra_system=BANTER_PROMPT,
             )
             reaction: str | None = None
+            followup: str | None = None
             if reactions_active:
                 reply = await llm_service.complete_with_reaction(
                     short_prompt.messages,
@@ -996,8 +1004,11 @@ async def _handle_llm(
                 )
                 answer = reply.text
                 reaction = reply.reaction
+                followup = reply.followup
             else:
-                answer = await llm_service.complete(short_prompt.messages, detailed=False)
+                reply = await llm_service.complete_short(short_prompt.messages)
+                answer = reply.text
+                followup = reply.followup
 
             request_id = await db.create_detailed_request(
                 chat_id=message.chat.id,
@@ -1014,6 +1025,22 @@ async def _handle_llm(
                 text=answer,
                 thread_id=getattr(message, "message_thread_id", None),
             )
+            if followup:
+                try:
+                    followup_sent = await message.answer(followup)
+                except TelegramAPIError:
+                    logger.warning(
+                        "llm_followup_send_failed",
+                        extra={"chat_id": message.chat.id},
+                    )
+                else:
+                    await _store_assistant_safe(
+                        context_service,
+                        chat_id=message.chat.id,
+                        message_id=followup_sent.message_id,
+                        text=followup,
+                        thread_id=getattr(message, "message_thread_id", None),
+                    )
             logger.info(
                 "llm_short_answer_sent",
                 extra={
@@ -1021,6 +1048,7 @@ async def _handle_llm(
                     "user_id": message.from_user.id if message.from_user else None,
                     "chars": len(answer),
                     "has_reaction": reaction is not None,
+                    "has_followup": followup is not None,
                 },
             )
             if reactions_active and reaction and reaction_service is not None:

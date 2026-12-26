@@ -31,11 +31,13 @@ from src.services.web import WebPage
 from src.utils.errors import VideoTooLongError, VisionError
 from src.utils.telegram import BotIdentity, detect_vision_media
 from src.utils.texts import (
+    BANTER_PROMPT,
     DETAIL_CALLBACK_PREFIX,
     HELP_TEXT,
     MEMORY_GROUP_EMPTY_TEXT,
     MEMORY_GROUP_OFF_TEXT,
     REACTIONS_PROMPT,
+    SPLIT_REPLY_PROMPT,
     UNSUPPORTED_MEDIA_TEXT,
     VISION_MEDIA_DOWNLOAD_FAILED_TEXT,
     VISION_MEDIA_FAILED_TEXT,
@@ -106,6 +108,9 @@ class FakeMessage:
         self.bot = FakeBot()
         self.replies: list[FakeSentMessage] = []
         self.reply_kwargs: list[dict] = []
+        self.answers: list[FakeSentMessage] = []
+        self.answer_kwargs: list[dict] = []
+        self.answer_error: Exception | None = None
         self.videos: list[dict] = []
         self.reactions: list[list[str]] = []
         self.react_error: Exception | None = None
@@ -114,6 +119,14 @@ class FakeMessage:
         sent = FakeSentMessage(text)
         self.replies.append(sent)
         self.reply_kwargs.append(kwargs)
+        return sent
+
+    async def answer(self, text: str, **kwargs):
+        if self.answer_error is not None:
+            raise self.answer_error
+        sent = FakeSentMessage(text)
+        self.answers.append(sent)
+        self.answer_kwargs.append(kwargs)
         return sent
 
     async def react(self, reaction=None, **kwargs):
@@ -133,10 +146,15 @@ class FakeLLM:
         self.raw_calls: list[list[dict]] = []
         self.raw_response = "Сводка чата"
         self.reaction: str | None = None
+        self.followup: str | None = None
 
     async def complete(self, messages, *, detailed: bool = False) -> str:
         self.calls.append((messages, detailed))
         return "Подробный ответ" if detailed else "Короткий ответ"
+
+    async def complete_short(self, messages) -> LLMReply:
+        self.calls.append((messages, False))
+        return LLMReply(text="Короткий ответ", followup=self.followup)
 
     async def complete_with_reaction(
         self,
@@ -148,6 +166,7 @@ class FakeLLM:
         return LLMReply(
             text="Подробный ответ" if detailed else "Короткий ответ",
             reaction=self.reaction,
+            followup=self.followup,
         )
 
     async def complete_raw(
@@ -601,6 +620,134 @@ async def test_detailed_answer_does_not_reaction(database: Database) -> None:
     assert message.reactions == []
     assert llm.reaction_calls == []
     assert llm.calls[-1][1] is True
+
+
+async def test_short_and_detailed_prompts_include_banter_rules(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+
+    await _handle_llm(
+        FakeMessage("ты додик"),
+        text="ты додик",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+    short_system = llm.calls[-1][0][0]["content"]
+    assert BANTER_PROMPT in short_system
+    assert SPLIT_REPLY_PROMPT in short_system
+
+    await _handle_llm(
+        FakeMessage("Расскажи подробнее"),
+        text="Расскажи подробнее",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+    detailed_system = llm.calls[-1][0][0]["content"]
+    assert BANTER_PROMPT in detailed_system
+    assert SPLIT_REPLY_PROMPT not in detailed_system
+
+
+async def test_short_answer_sends_followup_message(database: Database) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.followup = "А ты лох ебаный."
+    message = FakeMessage()
+    await context.store_user(
+        chat_id=100,
+        message_id=10,
+        user_id=1,
+        text="ты додик",
+    )
+
+    await _handle_llm(
+        message,
+        text="ты додик",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert [reply.text for reply in message.replies] == ["Короткий ответ"]
+    assert message.reply_kwargs[0].get("reply_markup") is not None
+    assert [answer.text for answer in message.answers] == ["А ты лох ебаный."]
+    assert "reply_markup" not in message.answer_kwargs[0]
+    history = await database.get_history(100, limit=10)
+    assert [item.text for item in history] == [
+        "ты додик",
+        "Короткий ответ",
+        "А ты лох ебаный.",
+    ]
+
+
+async def test_followup_works_with_reactions(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(
+        update={
+            "reactions": ReactionsConfig(
+                enabled=True,
+                cooldown_seconds=0,
+            )
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.reaction = "🤣"
+    llm.followup = "Ну)"
+    message = FakeMessage()
+
+    await _handle_llm(
+        message,
+        text="И выебешь?",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        reaction_service=ReactionService(config.reactions),
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert [answer.text for answer in message.answers] == ["Ну)"]
+    assert message.reactions == [["🤣"]]
+    system_content = llm.reaction_calls[-1][0][0]["content"]
+    assert BANTER_PROMPT in system_content
+    assert SPLIT_REPLY_PROMPT in system_content
+    assert REACTIONS_PROMPT in system_content
+
+
+async def test_followup_send_failure_does_not_break_reply(
+    database: Database,
+) -> None:
+    from aiogram.exceptions import TelegramAPIError
+
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.followup = "Панч"
+    message = FakeMessage()
+    message.answer_error = TelegramAPIError(None, "failed")  # type: ignore[arg-type]
+
+    await _handle_llm(
+        message,
+        text="ты додик",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+    )
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.answers == []
+    history = await database.get_history(100, limit=10)
+    assert [item.text for item in history] == ["Короткий ответ"]
 
 
 class FakeMediaService:
