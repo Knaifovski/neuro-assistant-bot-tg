@@ -27,6 +27,7 @@ from src.services.health import HealthService, start_health_server
 from src.services.intent import IntentRouter
 from src.services.llm import LLMService
 from src.services.media import MediaService
+from src.services.memes import MemeService
 from src.services.memory import MemoryService
 from src.services.music import MusicService
 from src.services.privacy import PrivacyService
@@ -240,6 +241,7 @@ async def main() -> None:
     )
     intent_router = IntentRouter(llm, app_config.intent_router)
     reactions = ReactionService(app_config.reactions)
+    memes = MemeService(app_config.memes, llm)
 
     session = AiohttpSession(timeout=max(60.0, app_config.media.timeout_seconds))
     bot = Bot(token=env.bot_token, session=session)
@@ -308,6 +310,7 @@ async def main() -> None:
             "web_service": web,
             "music_service": music,
             "reaction_service": reactions,
+            "meme_service": memes,
             "rate_limiter": limiter,
             "health_service": health,
         }

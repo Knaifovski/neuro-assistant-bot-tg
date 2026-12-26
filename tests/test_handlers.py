@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from src.config import ReactionsConfig, load_config
+from src.config import MemesConfig, ReactionsConfig, load_config
 from src.handlers.commands import handle_forget, handle_memory, handle_remember
 from src.handlers.message import (
     _handle_llm,
@@ -21,6 +22,7 @@ from src.services.digest import DigestService
 from src.services.intent import IntentDecision
 from src.services.llm import LLMReply
 from src.services.media import DownloadedMedia
+from src.services.memes import MemeResult
 from src.services.memory import MemoryService
 from src.services.music import MusicService
 from src.services.privacy import PrivacyService
@@ -34,6 +36,8 @@ from src.utils.texts import (
     BANTER_PROMPT,
     DETAIL_CALLBACK_PREFIX,
     HELP_TEXT,
+    MEME_FAILED_TEXT,
+    MEMES_PROMPT,
     MEMORY_GROUP_EMPTY_TEXT,
     MEMORY_GROUP_OFF_TEXT,
     REACTIONS_PROMPT,
@@ -112,6 +116,8 @@ class FakeMessage:
         self.answer_kwargs: list[dict] = []
         self.answer_error: Exception | None = None
         self.videos: list[dict] = []
+        self.photos: list[dict] = []
+        self.photo_error: Exception | None = None
         self.reactions: list[list[str]] = []
         self.react_error: Exception | None = None
 
@@ -134,6 +140,12 @@ class FakeMessage:
             raise self.react_error
         self.reactions.append([item.emoji for item in (reaction or [])])
 
+    async def answer_photo(self, photo, **kwargs):
+        if self.photo_error is not None:
+            raise self.photo_error
+        self.photos.append({"photo": photo, **kwargs})
+        return FakeSentMessage("[photo]")
+
     async def reply_video(self, file, **kwargs):
         self.videos.append({"file": file, **kwargs})
         return FakeSentMessage("[video]")
@@ -147,6 +159,7 @@ class FakeLLM:
         self.raw_response = "Сводка чата"
         self.reaction: str | None = None
         self.followup: str | None = None
+        self.meme: str | None = None
 
     async def complete(self, messages, *, detailed: bool = False) -> str:
         self.calls.append((messages, detailed))
@@ -154,7 +167,11 @@ class FakeLLM:
 
     async def complete_short(self, messages) -> LLMReply:
         self.calls.append((messages, False))
-        return LLMReply(text="Короткий ответ", followup=self.followup)
+        return LLMReply(
+            text="Короткий ответ",
+            followup=self.followup,
+            meme=self.meme,
+        )
 
     async def complete_with_reaction(
         self,
@@ -167,6 +184,7 @@ class FakeLLM:
             text="Подробный ответ" if detailed else "Короткий ответ",
             reaction=self.reaction,
             followup=self.followup,
+            meme=self.meme,
         )
 
     async def complete_raw(
@@ -179,6 +197,43 @@ class FakeLLM:
     ) -> str:
         self.raw_calls.append(messages)
         return self.raw_response
+
+
+class FakeMemeService:
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        error: Exception | None = None,
+        result: MemeResult | None = None,
+    ) -> None:
+        self.enabled = enabled
+        self.error = error
+        self.result = result or MemeResult(
+            png=b"\x89PNG\r\n\x1a\nfake",
+            kind="poster",
+            title="Понедельник",
+        )
+        self.calls: list[dict] = []
+
+    def allows_chat(self, chat_id: int) -> bool:
+        return self.enabled
+
+    async def generate(self, *, idea: str, context: str = "") -> MemeResult:
+        self.calls.append({"idea": idea, "context": context})
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+async def _drain_meme_tasks() -> None:
+    from src.handlers import message as message_module
+
+    while message_module._meme_tasks:
+        await asyncio.gather(
+            *list(message_module._meme_tasks),
+            return_exceptions=True,
+        )
 
 
 class FakeVision:
@@ -620,6 +675,197 @@ async def test_detailed_answer_does_not_reaction(database: Database) -> None:
     assert message.reactions == []
     assert llm.reaction_calls == []
     assert llm.calls[-1][1] is True
+
+
+async def test_short_answer_with_meme_marker_sends_meme(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.meme = "кот в огне"
+    message = FakeMessage()
+    meme_service = FakeMemeService()
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.replies[0].text == "Короткий ответ"
+    system_content = llm.calls[-1][0][0]["content"]
+    assert MEMES_PROMPT in system_content
+    assert len(message.photos) == 1
+    assert meme_service.calls[0]["idea"] == "кот в огне"
+    assert "Привет" in meme_service.calls[0]["context"]
+    history = await database.get_history(100, limit=10)
+    assert [item.text for item in history] == [
+        "Короткий ответ",
+        "[Мем: Понедельник]",
+    ]
+
+
+async def test_short_answer_without_meme_marker_does_not_send_meme(
+    database: Database,
+) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    message = FakeMessage()
+    meme_service = FakeMemeService()
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.photos == []
+    assert meme_service.calls == []
+    system_content = llm.calls[-1][0][0]["content"]
+    assert MEMES_PROMPT in system_content
+
+
+async def test_explicit_meme_request_sends_meme_without_marker(
+    database: Database,
+) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    message = FakeMessage("скинь мем")
+    meme_service = FakeMemeService()
+
+    await _handle_llm(
+        message,
+        text="скинь мем",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert len(message.photos) == 1
+    assert meme_service.calls[0]["idea"] == "скинь мем"
+    assert "Пользователь: скинь мем" in meme_service.calls[0]["context"]
+
+
+async def test_disabled_memes_do_not_prompt_or_send(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=False)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.meme = "кот в огне"
+    message = FakeMessage("скинь мем")
+    meme_service = FakeMemeService(enabled=False)
+
+    await _handle_llm(
+        message,
+        text="скинь мем",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.photos == []
+    assert meme_service.calls == []
+    system_content = llm.calls[-1][0][0]["content"]
+    assert MEMES_PROMPT not in system_content
+
+
+async def test_explicit_meme_failure_notifies_user(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    message = FakeMessage("скинь мем")
+    meme_service = FakeMemeService(error=RuntimeError("render failed"))
+
+    await _handle_llm(
+        message,
+        text="скинь мем",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.photos == []
+    assert [answer.text for answer in message.answers] == [MEME_FAILED_TEXT]
+    history = await database.get_history(100, limit=10)
+    assert [item.text for item in history] == ["Короткий ответ"]
+
+
+async def test_proactive_meme_failure_is_silent(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.meme = "кот в огне"
+    message = FakeMessage()
+    meme_service = FakeMemeService(error=RuntimeError("render failed"))
+
+    await _handle_llm(
+        message,
+        text="Привет",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.replies[0].text == "Короткий ответ"
+    assert message.photos == []
+    assert message.answers == []
+
+
+async def test_detailed_answer_does_not_send_meme(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    llm.meme = "кот в огне"
+    message = FakeMessage("Расскажи подробнее")
+    meme_service = FakeMemeService()
+
+    await _handle_llm(
+        message,
+        text="Расскажи подробнее",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    assert message.replies[0].text == "Подробный ответ"
+    assert message.photos == []
+    assert meme_service.calls == []
+    assert llm.calls[-1][1] is True
+    assert MEMES_PROMPT not in llm.calls[-1][0][0]["content"]
 
 
 async def test_short_and_detailed_prompts_include_banter_rules(

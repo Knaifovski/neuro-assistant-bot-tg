@@ -56,6 +56,29 @@ def test_load_example_config() -> None:
     assert config.reactions.enabled is False
     assert config.reactions.chat_ids == []
     assert config.reactions.cooldown_seconds == 300
+    assert config.memes.enabled is False
+    assert config.memes.chat_ids == []
+    assert config.memes.font_path == ""
+    assert config.memes.max_output_tokens == 500
+
+
+def test_memes_defaults_disabled(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("llm:\n  model: deepseek-chat\n", encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.memes.enabled is False
+    assert config.memes.chat_ids == []
+    assert config.memes.max_output_tokens == 500
+
+
+def test_memes_reject_small_max_output_tokens(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("memes:\n  max_output_tokens: 10\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="max_output_tokens"):
+        load_config(path)
 
 
 def test_reactions_defaults_disabled(tmp_path: Path) -> None:

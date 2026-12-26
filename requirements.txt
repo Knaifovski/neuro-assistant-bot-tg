@@ -8,3 +8,4 @@ PyYAML>=6.0,<7
 yt-dlp>=2025.1.15
 trafilatura>=2.4,<3
 charset-normalizer>=3.3,<4
+Pillow>=10.1,<13

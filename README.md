@@ -168,7 +168,9 @@ docker compose down
 ## Локальный запуск
 
 Нужны Python 3.11+ (Docker-образ на 3.12), `ffmpeg`, `yt-dlp` (ставится из
-`requirements.txt`). Для YouTube желателен JS-runtime (Deno или Node).
+`requirements.txt`). Для YouTube желателен JS-runtime (Deno или Node). Для мемов
+нужен шрифт с кириллицей (DejaVu, Arial или свой путь в `memes.font_path`; в Docker
+ставится `fonts-dejavu-core`).
 
 ```bash
 python3.12 -m venv .venv
@@ -222,6 +224,7 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 | `health` | адрес/порт HTTP-эндпоинта, TTL кэша LLM ping |
 | `access` | TTL кэша проверки присутствия владельца |
 | `reactions` | реакции-эмодзи к коротким ответам LLM: `enabled`, `chat_ids`, `cooldown_seconds` |
+| `memes` | рисованные мемы: `enabled`, `chat_ids`, `font_path`, `max_output_tokens` |
 | `detailed_callback_ttl_seconds` | TTL кнопки «Подробнее» (600 сек) |
 
 Важные замечания:
@@ -491,12 +494,19 @@ python -m src.main
   `max_output_tokens_short`, `persona_prompt`, `system_prompt`, `detailed_suffix`
   переопределяют новые дефолты — сверьте их с `config.example.yaml`.
 - **Новые секции:** `vision`, `video_summary`, `web`, `music`, `intent_router`,
-  `rate_limit`, `health`, `access`, `memory`, `privacy`, `reactions` при отсутствии
-  возьмут значения по умолчанию, но лучше прописать явно.
+  `rate_limit`, `health`, `access`, `memory`, `privacy`, `reactions`, `memes` при
+  отсутствии возьмут значения по умолчанию, но лучше прописать явно.
 - **Реакции:** новая секция `reactions` (по умолчанию `enabled: false`): бот может
   поставить одну реакцию-эмодзи на сообщение пользователя, когда это уместно по
   мнению LLM. `chat_ids` — whitelist чатов (пусто — все доступные боту чаты),
   `cooldown_seconds` — минимальный интервал между реакциями в одном чате (300 сек).
+- **Мемы:** новая секция `memes` (по умолчанию `enabled: false`): бот может нарисовать
+  и прислать мем (график, блок-схему, постер или палочных человечков с репликами) к
+  короткому ответу, когда это уместно по мнению LLM, а также по явной просьбе
+  «скинь мем». Кулдауна нет — частоту ограничивают правила промпта. `chat_ids` —
+  whitelist чатов (пусто — все доступные боту чаты), `font_path` — шрифт с кириллицей
+  (пусто — автопоиск DejaVu/Arial), `max_output_tokens` (500). Нужна зависимость
+  `Pillow` (уже в `requirements.txt`).
 - **Память:** новая секция `memory` (включена по умолчанию): `scope`
   (`per_chat_user` — память в пределах чата, `per_user` — общая на пользователя),
   `max_chars` (2000), `auto_update_messages` (10), `auto_update_hours` (24),

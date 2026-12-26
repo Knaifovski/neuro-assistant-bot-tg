@@ -923,6 +923,17 @@ class ReactionsConfig(BaseModel):
     cooldown_seconds: int = Field(default=300, ge=0, le=86400)
 
 
+class MemesConfig(BaseModel):
+    """Рисованные мемы к коротким ответам LLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    chat_ids: list[int] = Field(default_factory=list)
+    font_path: str = ""
+    max_output_tokens: int = Field(default=500, ge=50, le=2000)
+
+
 class PrivacyConfig(BaseModel):
     """Очистка контекста по запросу пользователя."""
 
@@ -961,6 +972,7 @@ class AppConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     reactions: ReactionsConfig = Field(default_factory=ReactionsConfig)
+    memes: MemesConfig = Field(default_factory=MemesConfig)
     detailed_callback_ttl_seconds: int = Field(default=600, gt=0, le=86400)
 
     @model_validator(mode="after")

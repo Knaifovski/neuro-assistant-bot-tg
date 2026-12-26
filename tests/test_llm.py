@@ -314,3 +314,112 @@ def test_truncate_text_prefers_word_boundary() -> None:
     assert len(truncated) <= 40
     assert truncated.endswith("…")
     assert not truncated.endswith(" сло…")
+
+
+async def test_complete_short_extracts_meme_marker() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "Смешно.\n[[meme: кот в огне]]"}}
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_short([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()
+
+    assert reply.text == "Смешно."
+    assert reply.meme == "кот в огне"
+    assert reply.reaction is None
+    assert "[[" not in reply.text
+
+
+async def test_complete_short_extracts_meme_reaction_and_split_together() -> None:
+    content = (
+        "Первая часть [[react:🤣]]\n"
+        "[[split]]\n"
+        "Вторая часть\n"
+        "[[meme: два кота делят еду]]"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": content}}]},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_short([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()
+
+    assert reply.text == "Первая часть"
+    assert reply.reaction == "🤣"
+    assert reply.followup == "Вторая часть"
+    assert reply.meme == "два кота делят еду"
+
+
+async def test_complete_short_drops_multiple_meme_markers() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "Ответ.\n[[meme: a]]\n[[meme: b]]"
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        reply = await service.complete_short([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()
+
+    assert reply.text == "Ответ."
+    assert reply.meme is None
+
+
+async def test_complete_short_rejects_meme_marker_only_answer() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "[[meme: кот в огне]]"}}
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="https://api.deepseek.com",
+    )
+    service = LLMService(LLMConfig(), "key", client=client)
+    try:
+        with pytest.raises(LLMError):
+            await service.complete_short([{"role": "user", "content": "hi"}])
+    finally:
+        await client.aclose()

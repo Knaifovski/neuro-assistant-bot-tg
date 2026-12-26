@@ -32,6 +32,7 @@
 | Контекст и история | `src/services/context.py`, `src/services/database.py`, `src/middlewares/context.py` | `tests/test_context.py` |
 | Память о пользователях | `src/services/memory.py`, `src/services/context.py`, `src/handlers/message.py`, `src/handlers/commands.py`, `src/services/digest.py` | `tests/test_memory.py` |
 | Реакции-эмодзи | `src/services/reactions.py`, `src/services/llm.py`, `src/handlers/message.py::_handle_llm` | `tests/test_reactions.py`, `tests/test_llm.py`, `tests/test_handlers.py` |
+| Мемы | `src/services/memes.py`, `src/services/llm.py`, `src/handlers/message.py::_handle_llm` | `tests/test_memes.py`, `tests/test_llm.py`, `tests/test_handlers.py` |
 | Приватная очистка контекста | `src/services/privacy.py`, `src/services/database.py`, `src/handlers/message.py`, `src/handlers/commands.py` | `tests/test_privacy.py` |
 | Дайджест, саммари, роутер | `src/services/digest.py`, `src/services/intent.py`, `src/services/summaries.py` | `tests/test_digest.py`, `tests/test_intent.py` |
 | Музыка и видео | `src/services/music.py`, `src/services/media.py`, `src/handlers/message.py::_handle_music` / `_handle_media` | `tests/test_music.py`, `tests/test_media.py` |

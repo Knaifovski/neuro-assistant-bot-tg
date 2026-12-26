@@ -39,7 +39,9 @@
 12. help;
 13. обычный LLM (с блоком долгой памяти `<<<USER_MEMORY>>>` и фоновым
     пакетным обновлением памяти); при `reactions.enabled` короткий ответ может
-    нести маркер `[[react:эмодзи]]` → реакция на сообщение (D-022).
+    нести маркер `[[react:эмодзи]]` → реакция на сообщение (D-022); при
+    `memes.enabled` маркер `[[meme: идея]]` или явная просьба «скинь мем» →
+    фоновая генерация рисованного мема через `memes.py` (D-024).
 
 Порядок важен и зафиксирован D-006, D-015, D-017 и D-018. Менять его — только
 осознанно и с тестами.
@@ -49,8 +51,8 @@
 - `handlers` — Telegram I/O и выбор сценария.
 - `services` — бизнес-логика и слой данных (`src/services/database.py`: SQLite,
   история, TTL/pinned, detailed_requests, `user_memory`; память — `memory.py`;
-  приватная очистка — `privacy.py`; реакции — `reactions.py`; пересказ видео —
-  `video_summary.py` и клиент DeepSeek ASR `asr.py`).
+  приватная очистка — `privacy.py`; реакции — `reactions.py`; мемы — `memes.py`;
+  пересказ видео — `video_summary.py` и клиент DeepSeek ASR `asr.py`).
 - `middlewares` — доступ, сохранение контекста, rate limit.
 - `utils` — общие функции, тексты, логирование.
 
@@ -99,7 +101,8 @@
 
 ### Новый триггер или правило роутинга
 
-1. Deterministic-триггер — `src/services/digest.py`, музыка — `src/services/music.py`.
+1. Deterministic-триггер — `src/services/digest.py`, музыка — `src/services/music.py`,
+   мемы — `src/services/memes.py`.
 2. Неоднозначные фразы — `src/services/intent.py`.
 3. Порядок — `handle_message`.
 4. Тесты `test_digest.py`, `test_intent.py`, `test_handlers.py`.
@@ -131,3 +134,4 @@
 - Vision и медиа: D-010, D-011, D-014.
 - Память и приватность: D-017, D-018.
 - Реакции: D-022.
+- Мемы: D-024.

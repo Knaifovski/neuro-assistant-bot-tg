@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from src.config import LLMConfig
+from src.services.memes import extract_meme_marker
 from src.services.reactions import extract_reaction_marker
 from src.utils.errors import LLMError, LLMTimeoutError
 from src.utils.text import truncate_text
@@ -21,6 +22,7 @@ class LLMReply:
     text: str
     reaction: str | None = None
     followup: str | None = None
+    meme: str | None = None
 
 
 _SPLIT_MARKER_RE = re.compile(r"\[\[\s*split\s*\]\]", re.IGNORECASE)
@@ -222,6 +224,7 @@ class LLMService:
         detailed: bool,
     ) -> LLMReply:
         clean_text, reaction = extract_reaction_marker(content)
+        clean_text, meme = extract_meme_marker(clean_text)
         first, followup = extract_split_marker(clean_text)
         if not first and followup:
             first, followup = followup, None
@@ -242,7 +245,12 @@ class LLMService:
                 max_tokens=max_tokens,
                 detailed=detailed,
             )
-        return LLMReply(text=answer, reaction=reaction, followup=followup_answer)
+        return LLMReply(
+            text=answer,
+            reaction=reaction,
+            followup=followup_answer,
+            meme=meme,
+        )
 
     async def complete_short(self, messages: list[dict[str, str]]) -> LLMReply:
         """Короткий ответ диалога с разбором маркеров [[react:...]] и [[split]]."""

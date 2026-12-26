@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -9,7 +10,7 @@ from typing import Any
 
 from aiogram import Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.types import FSInputFile, Message, ReactionTypeEmoji
+from aiogram.types import BufferedInputFile, FSInputFile, Message, ReactionTypeEmoji
 
 from src.config import AppConfig
 from src.handlers.callback import detail_keyboard
@@ -22,6 +23,7 @@ from src.services.frames import extract_first_frame
 from src.services.intent import IntentDecision, IntentRouter
 from src.services.llm import LLMService
 from src.services.media import DownloadedMedia, MediaService, is_supported_url
+from src.services.memes import MemeResult, MemeService, is_meme_request
 from src.services.memory import MemoryService
 from src.services.music import (
     DownloadedAudio,
@@ -63,6 +65,8 @@ from src.utils.texts import (
     MEDIA_DOWNLOADING_TEMPLATE,
     MEDIA_PROBE_TEXT,
     MEDIA_UPLOADING_TEXT,
+    MEME_FAILED_TEXT,
+    MEMES_PROMPT,
     MUSIC_DOWNLOADING_TEMPLATE,
     MUSIC_EMPTY_QUERY_TEMPLATE,
     MUSIC_SEARCHING_TEXT,
@@ -860,6 +864,68 @@ async def _schedule_memory_update(
         logger.exception("memory_schedule_failed", extra={"chat_id": chat_id})
 
 
+_meme_tasks: set[asyncio.Task[None]] = set()
+
+
+def _schedule_meme(
+    message: Message,
+    *,
+    meme_service: MemeService,
+    context_service: ContextService,
+    idea: str,
+    context_text: str,
+    notify_failure: bool = False,
+) -> None:
+    task = asyncio.create_task(
+        _send_meme(
+            message,
+            meme_service=meme_service,
+            context_service=context_service,
+            idea=idea,
+            context_text=context_text,
+            notify_failure=notify_failure,
+        ),
+        name=f"meme-{message.chat.id}",
+    )
+    _meme_tasks.add(task)
+    task.add_done_callback(_meme_tasks.discard)
+
+
+async def _send_meme(
+    message: Message,
+    *,
+    meme_service: MemeService,
+    context_service: ContextService,
+    idea: str,
+    context_text: str,
+    notify_failure: bool = False,
+) -> None:
+    chat_id = message.chat.id
+    thread_id = getattr(message, "message_thread_id", None)
+    try:
+        result: MemeResult = await meme_service.generate(idea=idea, context=context_text)
+        photo = BufferedInputFile(result.png, filename="meme.png")
+        sent = await message.answer_photo(photo)
+        await _store_assistant_safe(
+            context_service,
+            chat_id=chat_id,
+            message_id=sent.message_id,
+            text=f"[Мем: {result.title}]",
+            thread_id=thread_id,
+        )
+        logger.info(
+            "llm_meme_sent",
+            extra={"chat_id": chat_id, "kind": result.kind},
+        )
+    except Exception:
+        logger.exception("llm_meme_failed", extra={"chat_id": chat_id})
+        if notify_failure:
+            try:
+                await message.answer(MEME_FAILED_TEXT)
+            except Exception:
+                logger.warning("llm_meme_failure_notify_failed", extra={"chat_id": chat_id})
+
+
 def _memory_enabled(memory_service: MemoryService | None) -> bool:
     return bool(memory_service is not None and memory_service.enabled)
 
@@ -876,6 +942,7 @@ async def _handle_llm(
     bot_identity: BotIdentity | None = None,
     memory_service: MemoryService | None = None,
     reaction_service: ReactionService | None = None,
+    meme_service: MemeService | None = None,
 ) -> None:
     prompt_text = _strip_self_mention(text, bot_identity)
     user_id = message.from_user.id if message.from_user else None
@@ -921,6 +988,11 @@ async def _handle_llm(
         reaction_service is not None
         and reaction_service.enabled
         and reaction_service.allows_chat(message.chat.id)
+    )
+    memes_active = (
+        meme_service is not None
+        and meme_service.enabled
+        and meme_service.allows_chat(message.chat.id)
     )
 
     try:
@@ -969,6 +1041,8 @@ async def _handle_llm(
             short_extra_parts = [BANTER_PROMPT, SPLIT_REPLY_PROMPT]
             if reactions_active:
                 short_extra_parts.append(REACTIONS_PROMPT)
+            if memes_active:
+                short_extra_parts.append(MEMES_PROMPT)
             short_prompt = context_service.build_messages(
                 history=history,
                 current_text=prompt_text,
@@ -1041,6 +1115,8 @@ async def _handle_llm(
                         text=followup,
                         thread_id=getattr(message, "message_thread_id", None),
                     )
+            meme_idea = reply.meme
+            meme_requested = memes_active and is_meme_request(prompt_text)
             logger.info(
                 "llm_short_answer_sent",
                 extra={
@@ -1049,10 +1125,24 @@ async def _handle_llm(
                     "chars": len(answer),
                     "has_reaction": reaction is not None,
                     "has_followup": followup is not None,
+                    "has_meme": bool(meme_idea or meme_requested),
                 },
             )
             if reactions_active and reaction and reaction_service is not None:
                 await _apply_reaction(message, reaction, reaction_service)
+            if (
+                memes_active
+                and meme_service is not None
+                and (meme_idea or meme_requested)
+            ):
+                _schedule_meme(
+                    message,
+                    meme_service=meme_service,
+                    context_service=context_service,
+                    idea=meme_idea or prompt_text,
+                    context_text=f"Пользователь: {prompt_text}\nБот: {answer}",
+                    notify_failure=meme_requested,
+                )
             await _schedule_memory_update(
                 memory_service,
                 user_id=user_id,
@@ -1322,6 +1412,7 @@ async def handle_message(
     memory_service: MemoryService | None = None,
     privacy_service: PrivacyService | None = None,
     reaction_service: ReactionService | None = None,
+    meme_service: MemeService | None = None,
     owner_id: int = 0,
 ) -> None:
     if should_ignore_sender(message) or is_command(message):
@@ -1476,6 +1567,7 @@ async def handle_message(
                     bot_identity=bot_identity,
                     memory_service=memory_service,
                     reaction_service=reaction_service,
+                    meme_service=meme_service,
                 )
             return
 
@@ -1578,6 +1670,7 @@ async def handle_message(
             bot_identity=bot_identity,
             memory_service=memory_service,
             reaction_service=reaction_service,
+            meme_service=meme_service,
         )
     except Exception as exc:
         logger.exception("message_handling_failed", extra={"chat_id": message.chat.id})

@@ -65,6 +65,10 @@ class ASRTimeoutError(ASRError):
     default_reason = "распознавание речи заняло слишком много времени"
 
 
+class MemeError(AppError):
+    default_reason = "не удалось сделать мем"
+
+
 def user_reason(exc: BaseException) -> str:
     if isinstance(exc, AppError):
         return exc.user_reason
