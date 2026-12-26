@@ -928,7 +928,7 @@ class MemesConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = False
+    enabled: bool = True
     chat_ids: list[int] = Field(default_factory=list)
     font_path: str = ""
     max_output_tokens: int = Field(default=500, ge=50, le=2000)

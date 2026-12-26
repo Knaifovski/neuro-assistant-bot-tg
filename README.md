@@ -452,6 +452,47 @@ docker compose logs -f
 docker compose exec bot python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8080/health').read().decode())"
 ```
 
+### Обновление одной вставкой (конфиг + сборка)
+
+Скопируйте блок в терминал, заменив только путь к репозиторию. Он заберёт свежий
+код, допишет секцию `memes` в `config.yaml` (если её ещё нет, с бэкапом в
+`config.yaml.bak`), пересоберёт Docker-образ и покажет логи:
+
+```bash
+cd /path/to/AiTgBot
+git pull
+cp config.yaml config.yaml.bak
+grep -q '^memes:' config.yaml || cat >> config.yaml <<'YAML'
+
+memes:
+  enabled: true
+  chat_ids: []
+  font_path: ""
+  max_output_tokens: 500
+YAML
+docker compose up -d --build
+docker compose logs -f
+```
+
+Локальный запуск без Docker — тот же блок, но вместо `docker compose`:
+
+```bash
+cd /path/to/AiTgBot
+git pull
+cp config.yaml config.yaml.bak
+grep -q '^memes:' config.yaml || cat >> config.yaml <<'YAML'
+
+memes:
+  enabled: true
+  chat_ids: []
+  font_path: ""
+  max_output_tokens: 500
+YAML
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m src.main
+```
+
 Важно:
 
 - `docker compose restart` **не** пересоберёт образ и не установит новые зависимости.
@@ -500,7 +541,7 @@ python -m src.main
   поставить одну реакцию-эмодзи на сообщение пользователя, когда это уместно по
   мнению LLM. `chat_ids` — whitelist чатов (пусто — все доступные боту чаты),
   `cooldown_seconds` — минимальный интервал между реакциями в одном чате (300 сек).
-- **Мемы:** новая секция `memes` (по умолчанию `enabled: false`): бот может нарисовать
+- **Мемы:** новая секция `memes` (включены по умолчанию, `enabled: true`): бот может нарисовать
   и прислать мем (график, блок-схему, постер или палочных человечков с репликами) к
   короткому ответу, когда это уместно по мнению LLM, а также по явной просьбе
   «скинь мем». Тема мема выбирается с учётом последних 10 сообщений чата. Кулдауна
