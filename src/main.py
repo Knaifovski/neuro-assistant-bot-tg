@@ -273,7 +273,13 @@ async def main() -> None:
     dispatcher.message.outer_middleware(AccessMiddleware(access, env.owner_id))
     dispatcher.message.outer_middleware(ContextMiddleware(context))
     dispatcher.message.outer_middleware(
-        RateLimitMiddleware(limiter, identity, env.owner_id, app_config.rate_limit)
+        RateLimitMiddleware(
+            limiter,
+            identity,
+            env.owner_id,
+            app_config.rate_limit,
+            llm_config=app_config.llm,
+        )
     )
     dispatcher.callback_query.outer_middleware(AccessMiddleware(access, env.owner_id))
 

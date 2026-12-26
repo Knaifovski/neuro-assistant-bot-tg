@@ -1336,6 +1336,63 @@ async def test_group_photo_without_mention_is_ignored(database: Database) -> Non
     assert await database.get_recent_messages(100, limit=10) == []
 
 
+async def test_group_message_with_assistant_name_is_answered(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    message = FakeMessage("Сашка, привет")
+    message.chat = SimpleNamespace(id=100, type="group")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert llm.calls
+    assert message.replies[0].text == "Короткий ответ"
+
+
+async def test_group_message_with_assistant_name_is_ignored_when_disabled(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = config.model_copy(
+        update={
+            "llm": config.llm.model_copy(update={"respond_to_name": False}),
+        }
+    )
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    message = FakeMessage("Сашка, привет")
+    message.chat = SimpleNamespace(id=100, type="group")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert llm.calls == []
+    assert message.replies == []
+
+
 async def test_digest_trigger_replies_and_stores_bot_message(database: Database) -> None:
     config = load_config(PROJECT_ROOT / "config.example.yaml")
     llm = FakeLLM()

@@ -7,7 +7,7 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.types import Message, TelegramObject
 
-from src.config import RateLimitConfig
+from src.config import LLMConfig, RateLimitConfig
 from src.services.ratelimit import RateLimiter
 from src.utils.telegram import (
     BotIdentity,
@@ -33,11 +33,13 @@ class RateLimitMiddleware(BaseMiddleware):
         identity: BotIdentity,
         owner_id: int,
         config: RateLimitConfig,
+        llm_config: LLMConfig | None = None,
     ) -> None:
         self._limiter = limiter
         self._identity = identity
         self._owner_id = owner_id
         self._config = config
+        self._llm_config = llm_config
 
     async def __call__(
         self,
@@ -51,7 +53,16 @@ class RateLimitMiddleware(BaseMiddleware):
             return await handler(event, data)
         if not message_text(event) and not message_has_media(event):
             return await handler(event, data)
-        if not is_addressed_to_bot(event, self._identity):
+        assistant_names = (
+            self._llm_config.assistant_trigger_names
+            if self._llm_config is not None
+            else ()
+        )
+        if not is_addressed_to_bot(
+            event,
+            self._identity,
+            assistant_names=assistant_names,
+        ):
             return await handler(event, data)
 
         user_id = event.from_user.id if event.from_user else 0

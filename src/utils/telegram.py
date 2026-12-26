@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 
 from aiogram import Bot
 from aiogram.types import Message
@@ -32,6 +33,8 @@ HELP_RE = re.compile(
 )
 
 HELP_EXACT_RE = re.compile(r"^\s*(?:помощь|help|хелп)\s*[!?.]*\s*$", re.IGNORECASE)
+
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -291,7 +294,45 @@ def _utf16_slice(text: str, offset: int, length: int) -> str:
     return encoded[offset * 2 : (offset + length) * 2].decode("utf-16-le", errors="ignore")
 
 
-def is_addressed_to_bot(message: Message, identity: BotIdentity) -> bool:
+def _normalize_name(value: str) -> str:
+    return value.casefold().replace("ё", "е").strip()
+
+
+@lru_cache(maxsize=32)
+def _assistant_name_pattern(names: tuple[str, ...]) -> re.Pattern[str] | None:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in names:
+        value = _normalize_name(raw)
+        if value and value not in seen:
+            seen.add(value)
+            normalized.append(value)
+    if not normalized:
+        return None
+    alternatives = "|".join(
+        re.escape(name) for name in sorted(normalized, key=len, reverse=True)
+    )
+    return re.compile(rf"(?<![\w@])(?:{alternatives})(?![\w@])")
+
+
+def mentions_assistant_name(text: str, names: Sequence[str]) -> bool:
+    """True, если в тексте есть имя/алиас ассистента как отдельное слово."""
+
+    if not text or not names:
+        return False
+    pattern = _assistant_name_pattern(tuple(names))
+    if pattern is None:
+        return False
+    without_urls = _URL_RE.sub(" ", text)
+    return bool(pattern.search(_normalize_name(without_urls)))
+
+
+def is_addressed_to_bot(
+    message: Message,
+    identity: BotIdentity,
+    *,
+    assistant_names: Sequence[str] = (),
+) -> bool:
     if message.chat.type == "private":
         return True
 
@@ -308,6 +349,9 @@ def is_addressed_to_bot(message: Message, identity: BotIdentity) -> bool:
             user = getattr(entity, "user", None)
             if user is not None and user.id == identity.id:
                 return True
+
+    if assistant_names and mentions_assistant_name(text, assistant_names):
+        return True
 
     replied = message.reply_to_message
     return bool(

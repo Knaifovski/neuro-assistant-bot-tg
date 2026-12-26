@@ -11,6 +11,7 @@ from src.utils.telegram import (
     is_command,
     is_detailed_request,
     is_help_request,
+    mentions_assistant_name,
     message_author_name,
     message_has_media,
     message_text,
@@ -75,6 +76,38 @@ def test_text_mention_and_reply_to_bot() -> None:
 def test_plain_group_message_is_not_addressed() -> None:
     message = make_message(text="просто сообщение")
     assert not is_addressed_to_bot(message, IDENTITY)
+
+
+def test_assistant_name_and_alias_trigger_in_group() -> None:
+    names = ("Сашка", "Санёк")
+    for text in ("Сашка, привет", "привет, санёк!", "САШКА глянь"):
+        message = make_message(text=text)
+        assert is_addressed_to_bot(message, IDENTITY, assistant_names=names)
+
+
+def test_assistant_name_is_ignored_without_names() -> None:
+    message = make_message(text="Сашка, привет")
+    assert not is_addressed_to_bot(message, IDENTITY)
+
+
+def test_assistant_name_matches_yo_and_e() -> None:
+    assert mentions_assistant_name("Санечек, привет", ("Санёчек",))
+    assert mentions_assistant_name("Санёчек, привет", ("Санечек",))
+    assert not mentions_assistant_name("Санечек", ())
+
+
+def test_assistant_name_requires_whole_word() -> None:
+    assert not mentions_assistant_name("сашкааа привет", ("Сашка",))
+    assert not mentions_assistant_name("предсашка", ("Сашка",))
+    assert not mentions_assistant_name("@сашка", ("Сашка",))
+    assert not mentions_assistant_name("сашка@mail.ru", ("Сашка",))
+    assert not mentions_assistant_name("https://sashka.example", ("Sashka",))
+    assert not mentions_assistant_name("просто сообщение", ("Сашка", "Саня"))
+
+
+def test_assistant_name_works_for_caption() -> None:
+    message = make_message(text="", caption="Сашка, глянь фото")
+    assert is_addressed_to_bot(message, IDENTITY, assistant_names=("Сашка",))
 
 
 def test_command_and_detailed_detection() -> None:

@@ -1248,7 +1248,11 @@ async def handle_message(
     if not text and vision_media is None and unsupported_media is None:
         return
 
-    if not is_addressed_to_bot(message, bot_identity):
+    if not is_addressed_to_bot(
+        message,
+        bot_identity,
+        assistant_names=app_config.llm.assistant_trigger_names,
+    ):
         return
 
     if vision_media is not None:

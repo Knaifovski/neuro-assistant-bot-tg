@@ -52,6 +52,23 @@ def test_load_example_config() -> None:
     assert config.intent_router.prefilter_phrases
     assert config.rate_limit.requests_per_minute > 0
     assert config.detailed_callback_ttl_seconds > 0
+    assert config.llm.respond_to_name is True
+
+
+def test_respond_to_name_defaults_to_true(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("llm:\n  model: deepseek-chat\n", encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.llm.respond_to_name is True
+    assert config.llm.assistant_trigger_names == (
+        config.llm.assistant_name,
+        *config.llm.assistant_aliases,
+    )
+
+    disabled = config.llm.model_copy(update={"respond_to_name": False})
+    assert disabled.assistant_trigger_names == ()
 
 
 def test_missing_config_file(tmp_path: Path) -> None:

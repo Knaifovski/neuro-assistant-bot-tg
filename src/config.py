@@ -55,6 +55,7 @@ class LLMConfig(BaseModel):
     max_replied_chars: int = Field(default=1000, gt=0)
 
     assistant_name: str = "Сашка"
+    respond_to_name: bool = True
     assistant_aliases: list[str] = Field(
         default_factory=lambda: [
             "Сашенька",
@@ -111,6 +112,14 @@ class LLMConfig(BaseModel):
                 raise ValueError("llm.assistant_aliases должен быть списком непустых строк")
             aliases.append(alias.strip())
         return aliases
+
+    @property
+    def assistant_trigger_names(self) -> tuple[str, ...]:
+        """Имена, по которым бот отзывается в группе без тега (D-021)."""
+
+        if not self.respond_to_name:
+            return ()
+        return (self.assistant_name, *self.assistant_aliases)
 
     @field_validator("base_url")
     @classmethod

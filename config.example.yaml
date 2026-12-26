@@ -16,6 +16,8 @@ llm:
   max_replied_chars: 1000
 
   assistant_name: "Сашка"
+  # Отвечать в группе без тега, если в сообщении есть assistant_name или алиас.
+  respond_to_name: true
   assistant_aliases:
     - "Сашенька"
     - "Санечек"

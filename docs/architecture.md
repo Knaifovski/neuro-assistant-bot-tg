@@ -22,7 +22,8 @@
 
 `src/handlers/message.py::handle_message`:
 
-1. игнор ботов и команд, проверка адресации;
+1. игнор ботов и команд, проверка адресации (mention, text_mention, reply или
+   имя/алиас из `llm.assistant_trigger_names` при `llm.respond_to_name`);
 2. стикер/GIF/фото/картинка → `_handle_vision_media` (описание фото
    сохраняется в историю);
 3. неподдерживаемое медиа (видео, кружок) → отказ;
