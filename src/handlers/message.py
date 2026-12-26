@@ -1135,12 +1135,34 @@ async def _handle_llm(
                 and meme_service is not None
                 and (meme_idea or meme_requested)
             ):
+                meme_history = history
+                if not meme_history:
+                    try:
+                        meme_history = await context_service.get_history(
+                            chat_id=message.chat.id,
+                            thread_id=getattr(message, "message_thread_id", None),
+                            exclude_message_id=message.message_id,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "meme_history_load_failed",
+                            extra={"chat_id": message.chat.id},
+                        )
+                meme_context_parts: list[str] = []
+                recent_history = context_service.format_recent_history(meme_history)
+                if recent_history:
+                    meme_context_parts.append(
+                        f"Последние сообщения чата:\n{recent_history}"
+                    )
+                meme_context_parts.append(
+                    f"Пользователь: {prompt_text}\nБот: {answer}"
+                )
                 _schedule_meme(
                     message,
                     meme_service=meme_service,
                     context_service=context_service,
                     idea=meme_idea or prompt_text,
-                    context_text=f"Пользователь: {prompt_text}\nБот: {answer}",
+                    context_text="\n\n".join(meme_context_parts),
                     notify_failure=meme_requested,
                 )
             await _schedule_memory_update(

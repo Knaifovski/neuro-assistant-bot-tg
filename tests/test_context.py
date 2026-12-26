@@ -8,7 +8,7 @@ import pytest
 
 from src.config import ContextConfig, LLMConfig
 from src.services.context import ContextService
-from src.services.database import Database
+from src.services.database import Database, StoredMessage
 from src.services.summaries import BotSummaryService
 from src.utils.telegram import BotIdentity
 
@@ -733,3 +733,37 @@ def test_system_prompt_contains_bot_identity_and_persona() -> None:
     assert "Сандалик" in system
     assert "PERSONA" in system
     assert "RULES" in system
+
+
+def test_format_recent_history_keeps_last_ten_and_limits_length() -> None:
+    service = ContextService(
+        database=None,  # type: ignore[arg-type]
+        config=LLMConfig(),
+        context_config=make_context_config(),
+    )
+    history = [
+        StoredMessage(role="user", text=f"сообщение {index}", author_name="Ник")
+        for index in range(1, 13)
+    ]
+
+    formatted = service.format_recent_history(history)
+    lines = formatted.splitlines()
+    assert len(lines) == 10
+    assert lines[0] == "Ник: сообщение 3"
+    assert lines[-1] == "Ник: сообщение 12"
+
+    long_line = service.format_recent_history(
+        [StoredMessage(role="user", text="a" * 500, author_name="Ник")]
+    )
+    assert long_line == "Ник: " + "a" * 300
+
+    many = [
+        StoredMessage(role="user", text=("б" * 100) + str(index), author_name="Ник")
+        for index in range(30)
+    ]
+    trimmed = service.format_recent_history(many, max_chars=400)
+    assert len(trimmed) <= 400
+    assert "29" in trimmed.splitlines()[-1]
+
+    assert service.format_recent_history(history, limit=0) == ""
+    assert service.format_recent_history([], limit=10) == ""

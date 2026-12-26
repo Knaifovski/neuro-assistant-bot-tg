@@ -254,6 +254,47 @@ class ContextService:
 
         return history
 
+    def format_recent_history(
+        self,
+        history: list[StoredMessage],
+        *,
+        limit: int = 10,
+        max_chars: int = 1500,
+        per_message_chars: int = 300,
+    ) -> str:
+        """Форматирует последние сообщения истории для промпта мема.
+
+        Берёт самые свежие сообщения (не больше ``limit``), обрезает длинные
+        реплики и укладывается в ``max_chars``, сохраняя порядок.
+        """
+
+        if limit <= 0 or max_chars <= 0 or not history:
+            return ""
+        lines: list[str] = []
+        for item in history:
+            text = (self._message_text(item) or "").strip()
+            if not text:
+                continue
+            text = text[:per_message_chars]
+            lines.append(f"{self._author_label(item)}: {text}")
+        lines = lines[-limit:]
+        if not lines:
+            return ""
+        kept: list[str] = []
+        total = 0
+        for line in reversed(lines):
+            extra = len(line) + (1 if kept else 0)
+            if total + extra <= max_chars:
+                kept.append(line)
+                total += extra
+            elif not kept:
+                kept.append(line[:max_chars])
+                break
+            else:
+                break
+        kept.reverse()
+        return "\n".join(kept)
+
     def _message_text(self, item: StoredMessage) -> str | None:
         if (
             item.is_bot

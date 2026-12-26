@@ -9,6 +9,7 @@ from src.services.memes import (
     MemeCurve,
     MemeScene,
     MemeService,
+    build_scene_messages,
     extract_meme_marker,
     is_meme_request,
     parse_meme_scene,
@@ -268,6 +269,20 @@ async def test_meme_service_without_llm_raises() -> None:
     service = MemeService(MemesConfig(enabled=True))
     with pytest.raises(MemeError):
         await service.generate(idea="что угодно")
+
+
+def test_build_scene_messages_preserves_context_lines_and_limit() -> None:
+    context = (
+        "Последние сообщения чата:\n"
+        "Пользователь: первая тема\n"
+        "Пользователь: вторая тема\n\n"
+        + "х" * 2000
+    )
+    messages = build_scene_messages(idea="кот в огне", context=context)
+
+    user_content = messages[1]["content"]
+    assert "Пользователь: первая тема\nПользователь: вторая тема" in user_content
+    assert len(user_content) < 1700
 
 
 def test_meme_service_whitelist_and_enabled() -> None:

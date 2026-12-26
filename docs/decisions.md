@@ -991,7 +991,8 @@
   `src/services/memes.py::is_meme_request`: мем отправляется даже без маркера,
   идеей служит текст запроса;
 - генерация идёт фоновой задачей после ответа: второй короткий JSON-вызов
-  `llm.complete_raw` с `MEME_SCENE_PROMPT` → Pydantic-валидация `MemeScene` →
+  `llm.complete_raw` с `MEME_SCENE_PROMPT` (идея + последние 10 сообщений чата
+  через `ContextService.format_recent_history`) → Pydantic-валидация `MemeScene` →
   `render_meme` → `message.answer_photo` в тот же чат/топик; ошибки логируются,
   при явной просьбе бот отвечает `MEME_FAILED_TEXT`, при проактивной — молчит;
 - отправленный мем сохраняется в историю как `[Мем: <название>]`, чтобы модель

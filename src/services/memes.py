@@ -178,9 +178,12 @@ class MemeResult:
 
 def build_scene_messages(*, idea: str, context: str = "") -> list[dict[str, str]]:
     user_content = f"Идея мема: {idea.strip()}"
-    context_clean = " ".join((context or "").split())
+    context_lines = [
+        line.strip() for line in (context or "").splitlines() if line.strip()
+    ]
+    context_clean = "\n".join(context_lines)[:1500]
     if context_clean:
-        user_content += f"\nКонтекст: {context_clean[:600]}"
+        user_content += f"\nКонтекст:\n{context_clean}"
     return [
         {"role": "system", "content": MEME_SCENE_PROMPT},
         {"role": "user", "content": user_content},

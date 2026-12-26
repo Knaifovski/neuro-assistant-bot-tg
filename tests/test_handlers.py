@@ -764,6 +764,43 @@ async def test_explicit_meme_request_sends_meme_without_marker(
     assert "Пользователь: скинь мем" in meme_service.calls[0]["context"]
 
 
+async def test_meme_receives_last_ten_chat_messages(database: Database) -> None:
+    base_config = load_config(PROJECT_ROOT / "config.example.yaml")
+    config = base_config.model_copy(update={"memes": MemesConfig(enabled=True)})
+    context = ContextService(database, config.llm, config.context)
+    for index in range(1, 13):
+        await database.add_message(
+            100,
+            message_id=100 + index,
+            user_id=1,
+            role="user",
+            text=f"тема-{index}",
+            author_name="Ник",
+        )
+    llm = FakeLLM()
+    message = FakeMessage("скинь мем")
+    meme_service = FakeMemeService()
+
+    await _handle_llm(
+        message,
+        text="скинь мем",
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        db=database,
+        app_config=config,
+        meme_service=meme_service,  # type: ignore[arg-type]
+    )
+    await _drain_meme_tasks()
+
+    context_text = meme_service.calls[0]["context"]
+    assert "Последние сообщения чата:" in context_text
+    assert "Ник: тема-3\n" in context_text
+    assert "Ник: тема-12\n" in context_text
+    assert "Ник: тема-1\n" not in context_text
+    assert "Ник: тема-2\n" not in context_text
+    assert "Пользователь: скинь мем" in context_text
+
+
 async def test_disabled_memes_do_not_prompt_or_send(database: Database) -> None:
     base_config = load_config(PROJECT_ROOT / "config.example.yaml")
     config = base_config.model_copy(update={"memes": MemesConfig(enabled=False)})
