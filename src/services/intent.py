@@ -90,10 +90,6 @@ class IntentRouter:
     def dry_run(self) -> bool:
         return self._config.dry_run
 
-    @property
-    def context_messages(self) -> int:
-        return self._config.context_messages
-
     @staticmethod
     def _normalize(text: str) -> str:
         normalized = (text or "").casefold().replace("ё", "е")
@@ -118,7 +114,6 @@ class IntentRouter:
         text: str,
         *,
         replied_text: str | None = None,
-        history: list[str] | None = None,
     ) -> IntentDecision | None:
         if not self._config.enabled:
             return None
@@ -126,11 +121,7 @@ class IntentRouter:
         if not normalized:
             return None
 
-        messages = self._build_messages(
-            text,
-            replied_text=replied_text,
-            history=history or [],
-        )
+        messages = self._build_messages(text, replied_text=replied_text)
         kwargs: dict[str, object] = {
             "max_tokens": self._config.max_output_tokens,
             "temperature": 0.0,
@@ -194,18 +185,10 @@ class IntentRouter:
         text: str,
         *,
         replied_text: str | None,
-        history: list[str],
     ) -> list[dict[str, str]]:
         lines: list[str] = [f"Текущее сообщение:\n{text}"]
         if replied_text:
             lines.append(f"Ответ на сообщение:\n{truncate_text(replied_text, 500)}")
-        recent = [item.strip() for item in history if item.strip()]
-        if recent:
-            lines.append("Последние сообщения пользователя:")
-            lines.extend(
-                f"- {truncate_text(item, 300)}"
-                for item in recent[-self.context_messages :]
-            )
         content = truncate_text("\n\n".join(lines), self._config.max_input_chars)
         return [
             {"role": "system", "content": _SYSTEM_PROMPT},

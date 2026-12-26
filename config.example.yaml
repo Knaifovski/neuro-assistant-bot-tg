@@ -411,6 +411,7 @@ intent_router:
   min_confidence: 0.75
   max_output_tokens: 160
   max_input_chars: 1200
+  # Устарело: не используется, оставлено для совместимости config.yaml.
   context_messages: 2
   prefilter_enabled: true
   # Guard: если рядом с триггером есть такие фразы, действие не запускаем.

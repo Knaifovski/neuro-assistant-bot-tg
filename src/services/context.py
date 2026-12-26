@@ -263,29 +263,6 @@ class ContextService:
             return item.summary
         return item.text
 
-    async def get_recent_user_texts(
-        self,
-        *,
-        chat_id: int,
-        limit: int,
-        thread_id: int | None = None,
-        exclude_message_id: int | None = None,
-    ) -> list[str]:
-        if limit <= 0:
-            return []
-        history = await self._db.get_recent_messages(
-            chat_id,
-            limit=max(limit * 5, limit),
-            thread_id=thread_id,
-            exclude_message_id=exclude_message_id,
-        )
-        texts = [
-            item.text.strip()
-            for item in history
-            if not item.is_bot and item.text.strip()
-        ]
-        return texts[-limit:]
-
     def _build_system_prompt(self, bot_identity: BotIdentity | None) -> str:
         parts: list[str] = []
 

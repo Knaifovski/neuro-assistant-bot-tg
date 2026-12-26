@@ -1042,20 +1042,12 @@ async def _reply_help(message: Message, context_service: ContextService) -> None
 
 async def _classify_digest_intent(
     intent_router: IntentRouter,
-    context_service: ContextService,
     message: Message,
     text: str,
 ) -> IntentDecision | None:
-    history = await context_service.get_recent_user_texts(
-        chat_id=message.chat.id,
-        limit=intent_router.context_messages,
-        thread_id=getattr(message, "message_thread_id", None),
-        exclude_message_id=message.message_id,
-    )
     return await intent_router.classify(
         text,
         replied_text=replied_text(message),
-        history=history,
     )
 
 
@@ -1413,7 +1405,6 @@ async def handle_message(
                 router_attempted = True
                 decision = await _classify_digest_intent(
                     intent_router,
-                    context_service,
                     message,
                     prompt_text,
                 )
@@ -1459,7 +1450,6 @@ async def handle_message(
         ):
             decision = await _classify_digest_intent(
                 intent_router,
-                context_service,
                 message,
                 prompt_text,
             )

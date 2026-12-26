@@ -240,6 +240,8 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 - `intent_router.dry_run: true` включает безопасный режим: роутер вызывается, решение
   пишется в лог (`intent_router_decision`), но действие не выполняется — сообщение уходит
   в обычный чат. Удобно смотреть, как классификатор ошибается.
+- LLM-роутер классифицирует только текущее сообщение и текст reply; последние сообщения
+  чата в него не передаются. `intent_router.context_messages` устарел и не используется.
 - Если выключить `intent_router.enabled`, weak-фразы вроде «сводка за час» будут уходить
   в обычный чат. Явные фразы («сводка чата за час», «что я пропустил») продолжат работать.
 - `context.generate_bot_summary: true` включает ленивую пакетную «суть» сообщений бота
@@ -469,8 +471,9 @@ python -m src.main
 
 Что стоит проверить в первую очередь:
 
-- **Устаревшие ключи:** `llm.history_messages`, `database.context_keep` и
-  `context.context_window_messages` принимаются, но больше не влияют на работу.
+- **Устаревшие ключи:** `llm.history_messages`, `database.context_keep`,
+  `context.context_window_messages` и `intent_router.context_messages` принимаются,
+  но больше не влияют на работу.
   Используйте `context.hot_window_minutes`, `context.hot_max_messages`,
   `context.hot_max_chars` и `context.buffer_size`.
 - **Лимиты и промпты LLM:** ранние значения `short_char_limit: 200`,

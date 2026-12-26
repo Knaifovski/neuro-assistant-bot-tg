@@ -589,8 +589,6 @@ class FakeWebService:
 
 
 class FakeRouter:
-    context_messages = 2
-
     def __init__(
         self,
         decision: IntentDecision | None = None,
@@ -601,7 +599,7 @@ class FakeRouter:
         self.decision = decision
         self.guarded = guarded
         self.prefilter = prefilter
-        self.calls: list[tuple[str, str | None, list[str]]] = []
+        self.calls: list[tuple[str, str | None]] = []
 
     def is_guarded(self, text: str) -> bool:
         return self.guarded
@@ -609,8 +607,8 @@ class FakeRouter:
     def matches_prefilter(self, text: str) -> bool:
         return self.prefilter
 
-    async def classify(self, text, *, replied_text=None, history=None):
-        self.calls.append((text, replied_text, history or []))
+    async def classify(self, text, *, replied_text=None):
+        self.calls.append((text, replied_text))
         return self.decision
 
 
@@ -1438,7 +1436,7 @@ async def test_weak_digest_routes_via_llm_router(database: Database) -> None:
         app_config=config,
     )
 
-    assert len(router.calls) == 1
+    assert router.calls == [("сводка за час", None)]
     assert message.replies[0].text == "Сводка чата"
 
 

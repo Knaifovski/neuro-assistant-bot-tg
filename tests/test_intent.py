@@ -175,6 +175,22 @@ async def test_period_hours_without_kind_becomes_hours() -> None:
     assert decision.period_hours == 3
 
 
+async def test_prompt_contains_only_current_message_and_reply() -> None:
+    llm = FakeLLM(json.dumps({"intent": "digest_auto", "confidence": 0.9}))
+    router = make_router(llm)
+
+    decision = await router.classify(
+        "а за вчера?",
+        replied_text="сводка за час",
+    )
+
+    assert decision is not None
+    user_content = llm.calls[0][0][1]["content"]
+    assert "Текущее сообщение:\nа за вчера?" in user_content
+    assert "Ответ на сообщение:\nсводка за час" in user_content
+    assert "Последние сообщения" not in user_content
+
+
 async def test_router_disabled_returns_none_and_no_call() -> None:
     llm = FakeLLM(json.dumps({"intent": "digest_auto", "confidence": 1.0}))
     router = make_router(llm, enabled=False)

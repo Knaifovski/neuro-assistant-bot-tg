@@ -758,6 +758,7 @@ class IntentRouterConfig(BaseModel):
     min_confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     max_output_tokens: int = Field(default=160, gt=0, le=1024)
     max_input_chars: int = Field(default=1200, gt=0)
+    # Устарело: не используется, оставлено для совместимости config.yaml.
     context_messages: int = Field(default=2, ge=0, le=10)
     prefilter_enabled: bool = True
     guard_patterns: list[str] = Field(default_factory=_default_guard_patterns)
