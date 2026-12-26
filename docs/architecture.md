@@ -27,21 +27,23 @@
    сохраняется в историю);
 3. неподдерживаемое медиа (видео, кружок) → отказ;
 4. strong digest;
-5. явная ссылка → media/web;
-6. guard;
-7. weak digest → `IntentRouter`;
-8. явная музыка;
-9. prefilter → router;
-10. help;
-11. обычный LLM.
+5. явный пересказ видео (`video_summary` + ссылка) → `_handle_video_summary`;
+6. явная ссылка → media/web;
+7. guard;
+8. weak digest → `IntentRouter`;
+9. явная музыка;
+10. prefilter → router;
+11. help;
+12. обычный LLM.
 
-Порядок важен и зафиксирован D-006. Менять его — только осознанно и с тестами.
+Порядок важен и зафиксирован D-006 и D-015. Менять его — только осознанно и с тестами.
 
 ## 3. Слои
 
 - `handlers` — Telegram I/O и выбор сценария.
 - `services` — бизнес-логика и слой данных (`src/services/database.py`: SQLite,
-  история, TTL/pinned, detailed_requests).
+  история, TTL/pinned, detailed_requests; пересказ видео — `video_summary.py`
+  и клиент DeepSeek ASR `asr.py`).
 - `middlewares` — доступ, сохранение контекста, rate limit.
 - `utils` — общие функции, тексты, логирование.
 
@@ -113,5 +115,6 @@
 - Контекст и история: D-001, D-003, D-007, D-008, D-011, D-013.
 - Дайджест и роутер: D-002, D-004.
 - Музыка: D-005, D-009.
-- Ссылки и приоритеты: D-006.
-- Vision и медиа: D-010, D-011.
+- Ссылки и приоритеты: D-006, D-015.
+- Пересказ видео и ASR: D-015.
+- Vision и медиа: D-010, D-011, D-014.

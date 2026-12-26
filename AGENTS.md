@@ -33,6 +33,7 @@
 | Дайджест, саммари, роутер | `src/services/digest.py`, `src/services/intent.py`, `src/services/summaries.py` | `tests/test_digest.py`, `tests/test_intent.py` |
 | Музыка и видео | `src/services/music.py`, `src/services/media.py`, `src/handlers/message.py::_handle_music` / `_handle_media` | `tests/test_music.py`, `tests/test_media.py` |
 | Веб и ссылки | `src/services/web.py`, `src/handlers/message.py::_handle_web` | `tests/test_web.py` |
+| Пересказ видео | `src/services/video_summary.py`, `src/services/asr.py`, `src/handlers/message.py::_handle_video_summary` | `tests/test_video_summary.py`, `tests/test_asr.py` |
 | Стикеры, GIF, фото и vision | `src/services/vision.py`, `src/services/frames.py`, `src/handlers/message.py::_handle_vision_media` | `tests/test_vision.py`, `tests/test_frames.py`, `tests/test_handlers.py` |
 | Конфиг и env | `src/config.py`, `.env.example`, `config.example.yaml`, README | `tests/test_config.py` |
 | Зависимости и Docker | `requirements*.txt`, `Dockerfile`, `docker-compose.yml`, `src/services/health.py` | `tests/test_health.py` |

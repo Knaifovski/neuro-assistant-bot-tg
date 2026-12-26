@@ -67,6 +67,12 @@
   запрещены. YouTube/Instagram по умолчанию скачиваются как видео.
 - **Видео** — YouTube/Instagram через `yt-dlp`: pre-check размера, лимит 50 МБ,
   прогресс скачивания, локальный файл удаляется после отправки.
+- **Пересказ видео** — по «tl dr <ссылка>» / «перескажи видео <ссылка>» для
+  YouTube/Instagram бот скачивает только аудиодорожку (оригинал/предпочитаемый язык),
+  режет через `ffmpeg` на Ogg Opus-фрагменты и распознаёт через DeepSeek Speech to
+  Text (`/v1/tools/asr`, тот же `DEEPSEEK_API_KEY`), затем присылает краткое саммари.
+  Лимит длительности — 60 минут (`video_summary.max_duration_minutes`), статус
+  обновляется по этапам, временные файлы удаляются.
 - **Музыка** — по явным фразам «найди трек/песню/музыку» ищет на YouTube, убирает дубли
   одной песни, выбирает один лучший трек через DeepSeek, скачивает mp3 192 kbps и присылает
   одним аудиосообщением. Локальный файл удаляется сразу, сообщение с аудио — через
@@ -184,7 +190,7 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 | Переменная | Обязательна | Назначение |
 |---|---|---|
 | `BOT_TOKEN` | да | Токен Telegram-бота |
-| `DEEPSEEK_API_KEY` | да | API-ключ DeepSeek для LLM и Vision |
+| `DEEPSEEK_API_KEY` | да | API-ключ DeepSeek для LLM, Vision и распознавания речи (ASR) |
 | `OWNER_ID` | да | Telegram ID владельца |
 | `CONFIG_PATH` | нет | Путь к `config.yaml` (по умолчанию `./config.yaml`) |
 | `TZ` | нет | Таймзона для периодов дайджеста «сегодня/вчера» (в Docker через `.env`/`env_file`, локально — переменная окружения) |
@@ -198,6 +204,7 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
 | `llm` | DeepSeek API, модель, таймаут, лимиты, имя и прозвища бота, `persona_prompt`, системный промпт, `detailed_suffix` |
 | `vision` | распознавание стикеров, GIF, фото и картинок: `deepseek-flash`, промпт, лимиты изображения/кадра, `detail` |
 | `media` | лимит 50 МБ, таймауты, максимальная высота, `temp_dir`, `cookies_file`, JS-runtime, доп. аргументы yt-dlp, приоритет языков аудиодорожки |
+| `video_summary` | пересказ видео: триггеры, лимит длительности, нарезка аудио, ретраи и таймауты ASR, лимиты и промпт саммари |
 | `web` | чтение страниц: таймаут, размер HTML, лимит текста в промпт, редиректы, User-Agent |
 | `music` | триггеры, поиск/дедупликация/ранжирование, один лучший трек, mp3 192 kbps, лимиты и автоудаление |
 | `context` | `buffer_size`, TTL, pinned, окно контекста, `chat_history_mode/triggers`, флаги сообщений бота |
@@ -221,6 +228,10 @@ CONFIG_PATH=/path/to/config.yaml python -m src.main
   оригинал → языки из списка по порядку → дорожка по умолчанию → остальные → descriptive.
   Если оригинальной дорожки нет, бот выберет предпочитаемый язык; пустой список отключает
   предпочтение языка.
+- `video_summary.enabled: false` отключает пересказ: ссылка с триггером снова скачивается
+  как обычное видео. `chunk_seconds` не больше 115, потому что у DeepSeek ASR лимит
+  120 секунд и 8 МБ на аудиофрагмент; ASR использует `llm.base_url` и
+  `DEEPSEEK_API_KEY`.
 - `context.chat_history_mode` может быть `always` (по умолчанию), `trigger_or_reply` или
   `never`. При `trigger_or_reply` история включается по фразам из
   `context.chat_history_triggers` или в reply. При `always` список триггеров не нужен.
@@ -271,16 +282,18 @@ YouTube может понадобиться `cookies.txt` в формате Nets
    сохраняется в историю.
 2. Неподдерживаемое медиа (обычное видео, видео-кружок, видео-документ) → отказ.
 3. Явный (strong) дайджест.
-4. Явная ссылка: YouTube/Instagram → видео (если `media.enabled`), иначе web-страница
+4. Явный пересказ видео (`video_summary.trigger_phrases` + поддерживаемая ссылка) →
+   `_handle_video_summary`.
+5. Явная ссылка: YouTube/Instagram → видео (если `media.enabled`), иначе web-страница
    (если `web.enabled`); обычная ссылка → web.
-5. Guard: фразы вроде «что такое дайджест» не запускают действия — help или обычный LLM.
-6. Weak-дайджест → LLM-роутер или дайджест.
-7. Явная музыка (`music.trigger_phrases`).
-8. Prefilter-фразы («что тут было», «о чём говорили», «а за вчера?») → LLM-роутер.
-9. Help-фразы («что ты умеешь», «какие команды»).
-10. Обычный LLM.
+6. Guard: фразы вроде «что такое дайджест» не запускают действия — help или обычный LLM.
+7. Weak-дайджест → LLM-роутер или дайджест.
+8. Явная музыка (`music.trigger_phrases`).
+9. Prefilter-фразы («что тут было», «о чём говорили», «а за вчера?») → LLM-роутер.
+10. Help-фразы («что ты умеешь», «какие команды»).
+11. Обычный LLM.
 
-Порядок важен и зафиксирован в D-006; менять его нужно осознанно и с тестами.
+Порядок важен и зафиксирован в D-006 и D-015; менять его нужно осознанно и с тестами.
 
 ### Когда вызывается LLM
 
@@ -293,11 +306,21 @@ YouTube может понадобиться `cookies.txt` в формате Nets
 - **Музыка** — локальный скоринг и (если `music.llm_rerank`) один LLM-запрос для
   ранжирования. Обычный LLM для понимания намерения не используется.
 - **Веб-страницы** — загрузка страницы + один запрос к LLM.
+- **Пересказ видео** — DeepSeek ASR по аудиофрагментам (без LLM) + один запрос к LLM
+  на саммари; для длинного транскрипта — дополнительные запросы тезисов по частям.
 - **Vision** — один запрос к `deepseek-flash`, затем обычный LLM с описанием.
 - **«🔎 Подробнее»** — отдельный запрос к LLM.
 - **Rate limit** — при превышении LLM и Vision не вызываются.
 
 ## Примеры запросов
+
+### Пересказ видео
+
+- «tl dr https://youtube.com/watch?v=...» — скачает только аудиодорожку, распознает
+  речь и пришлёт краткое саммари.
+- «перескажи видео <ссылка>», «саммари <ссылка>», «кратко о видео <ссылка>».
+- Ссылка без триггера по-прежнему скачивается как видео.
+- Лимит длительности — 60 минут; временные файлы удаляются после ответа.
 
 ### Музыка
 
@@ -453,8 +476,16 @@ python -m src.main
 - **Лимиты и промпты LLM:** ранние значения `short_char_limit: 200`,
   `max_output_tokens_short`, `persona_prompt`, `system_prompt`, `detailed_suffix`
   переопределяют новые дефолты — сверьте их с `config.example.yaml`.
-- **Новые секции:** `vision`, `web`, `music`, `intent_router`, `rate_limit`, `health`,
-  `access` при отсутствии возьмут значения по умолчанию, но лучше прописать явно.
+- **Новые секции:** `vision`, `video_summary`, `web`, `music`, `intent_router`,
+  `rate_limit`, `health`, `access` при отсутствии возьмут значения по умолчанию, но лучше
+  прописать явно.
+- **Пересказ видео:** новая секция `video_summary` (включена по умолчанию). Ключи:
+  `trigger_phrases`, `max_duration_minutes` (60), `max_audio_size_mb` (200),
+  `chunk_seconds` (110, максимум 115 из-за лимита 120 секунд у DeepSeek ASR),
+  `max_concurrent_chunks`, `ffmpeg_path`, `ffmpeg_timeout_seconds`,
+  `asr_retry_attempts`, `asr_retry_delay_sec`, `asr_timeout_seconds`,
+  `summary_input_chars`, `max_output_tokens`, `max_output_chars`, `prompt`.
+  Использует `llm.base_url` и существующий `DEEPSEEK_API_KEY`.
 - **Vision:** ключи `vision.max_frame_source_kb` и `vision.frame_timeout_seconds`
   ограничивают размер исходника и время извлечения первого кадра для GIF/видео-стикеров
   без thumbnail. `vision.prompt` стал общим («Опиши, что изображено»).
@@ -523,6 +554,10 @@ python -m src.main
   Фото и картинки-файлы больше `vision.max_file_size_kb` не отправляются в Vision.
 - **Временный каталог медиа** (`media.temp_dir`) очищается при старте от остатков
   после жёсткого рестарта; небезопасные значения отклоняются валидацией конфига.
+- **Пересказ видео** — только ссылки YouTube/Instagram и видео до 60 минут. DeepSeek ASR
+  принимает файлы до 120 секунд и 8 МБ, поэтому аудио режется на Ogg Opus-фрагменты.
+  Кэша по URL нет: повторный запрос снова скачивает и распознаёт видео. Если у ключа
+  DeepSeek нет доступа к ASR или закончился баланс, бот вернёт ошибку.
 
 ## Troubleshooting
 
@@ -537,6 +572,9 @@ python -m src.main
 - **Видео не скачивается** — проверьте `yt-dlp --version`, cookies и наличие `ffmpeg`.
 - **Музыка не ищется/не скачивается** — проверьте `music.trigger_phrases`, `yt-dlp`,
   cookies и `ffmpeg`; смотрите `music_*` в логах.
+- **Пересказ видео не работает** — проверьте `video_summary.enabled`, ключ и баланс
+  DeepSeek (ASR использует тот же `DEEPSEEK_API_KEY`), наличие `ffmpeg`, лимит
+  длительности и логи `video_summary_*` / `asr_*`.
 - **Треки не удаляются из чата** — проверьте `music.delete_sent_after_sec`, права бота на
   удаление сообщений и события `scheduled_message_delete_failed` /
   `scheduled_message_delete_deferred` в логах.
@@ -585,6 +623,8 @@ src/
 │   ├── vision.py        # DeepSeek Vision: изображение → описание
 │   ├── frames.py        # первый кадр из GIF/видео через ffmpeg
 │   ├── media.py         # yt-dlp: probe, pre-check, download, cleanup
+│   ├── asr.py           # DeepSeek Speech to Text (/v1/tools/asr)
+│   ├── video_summary.py # аудио видео → нарезка → ASR → саммари
 │   ├── music.py         # поиск YouTube, скоринг/LLM-ранжирование, mp3, cleanup
 │   ├── web.py           # httpx + trafilatura, SSRF-защита и лимиты
 │   ├── context.py       # история, окно контекста и сборка промпта

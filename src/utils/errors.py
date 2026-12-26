@@ -49,6 +49,22 @@ class WebError(AppError):
     default_reason = "не удалось прочитать страницу"
 
 
+class VideoSummaryError(AppError):
+    default_reason = "не удалось пересказать видео"
+
+
+class VideoTooLongError(VideoSummaryError):
+    default_reason = "видео слишком длинное для пересказа"
+
+
+class ASRError(AppError):
+    default_reason = "не удалось распознать речь в видео"
+
+
+class ASRTimeoutError(ASRError):
+    default_reason = "распознавание речи заняло слишком много времени"
+
+
 def user_reason(exc: BaseException) -> str:
     if isinstance(exc, AppError):
         return exc.user_reason

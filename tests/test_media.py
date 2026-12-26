@@ -6,6 +6,7 @@ from src.services.media import (
     MediaService,
     extract_supported_url,
     is_supported_url,
+    select_audio_selector,
     select_format,
 )
 from src.utils.errors import MediaError, MediaTooLargeError
@@ -313,6 +314,38 @@ def test_select_format_avoids_combined_dub_when_original_audio_exists() -> None:
 
     selection = select_format(info, max_height=720, max_bytes=50 * MB)
     assert selection.selector == "v360+a_ru"
+
+
+def test_select_audio_selector_uses_audio_language_priority() -> None:
+    info = {
+        "language": "ru",
+        "formats": [
+            {"format_id": "v360", "url": "u", "vcodec": "h264", "acodec": "none", "height": 360},
+            {
+                "format_id": "a_en",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "aac",
+                "ext": "m4a",
+                "abr": 192,
+                "language": "en",
+                "language_preference": -1,
+            },
+            {
+                "format_id": "a_ru",
+                "url": "u",
+                "vcodec": "none",
+                "acodec": "opus",
+                "ext": "webm",
+                "abr": 96,
+                "language": "ru",
+                "language_preference": 10,
+            },
+        ],
+    }
+
+    assert select_audio_selector(info) == "a_ru"
+    assert select_audio_selector({"formats": []}) == "bestaudio/best"
 
 
 def test_parse_probe_output_playlist_and_invalid() -> None:

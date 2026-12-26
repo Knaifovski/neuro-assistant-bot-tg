@@ -31,6 +31,7 @@ from src.services.music import (
     MusicTimeout,
     MusicTooLarge,
 )
+from src.services.video_summary import VideoSummaryService
 from src.services.vision import VisionService, detect_image_mime
 from src.services.web import WebPage, WebService, extract_first_url
 from src.utils.errors import AppError, MediaTooLargeError, VisionError, fallback_message
@@ -61,6 +62,10 @@ from src.utils.texts import (
     MUSIC_EMPTY_QUERY_TEMPLATE,
     MUSIC_SEARCHING_TEXT,
     UNSUPPORTED_MEDIA_TEXT,
+    VIDEO_SUMMARY_DOWNLOADING_TEXT,
+    VIDEO_SUMMARY_PROBE_TEXT,
+    VIDEO_SUMMARY_SUMMARIZING_TEXT,
+    VIDEO_SUMMARY_TRANSCRIBING_TEMPLATE,
     VISION_EMOJI_CONTEXT_TEMPLATE,
     VISION_GIF_DEFAULT_PROMPT,
     VISION_IMAGE_DEFAULT_PROMPT,
@@ -986,6 +991,77 @@ async def _classify_digest_intent(
     )
 
 
+async def _handle_video_summary(
+    message: Message,
+    *,
+    url: str,
+    video_summary_service: VideoSummaryService,
+    context_service: ContextService,
+    app_config: AppConfig,
+) -> None:
+    status = await _safe_reply(message, VIDEO_SUMMARY_PROBE_TEXT)
+    try:
+        async def on_progress(stage: str, current: int = 0, total: int = 0) -> None:
+            if status is None:
+                return
+            if stage == "download":
+                text = VIDEO_SUMMARY_DOWNLOADING_TEXT
+            elif stage == "transcribe":
+                text = VIDEO_SUMMARY_TRANSCRIBING_TEMPLATE.format(
+                    done=current,
+                    total=total,
+                )
+            elif stage == "summarize":
+                text = VIDEO_SUMMARY_SUMMARIZING_TEXT
+            else:
+                text = VIDEO_SUMMARY_PROBE_TEXT
+            await _safe_edit(status, text)
+
+        async with chat_action(message.bot, message.chat.id, "typing"):
+            result = await video_summary_service.summarize(
+                url,
+                progress=on_progress,
+            )
+
+        if status is not None:
+            await _edit_or_reply(status, message, result.summary)
+            sent_message_id: int | None = status.message_id
+        else:
+            sent = await _safe_reply(message, result.summary)
+            sent_message_id = sent.message_id if sent is not None else None
+
+        await _store_assistant_safe(
+            context_service,
+            chat_id=message.chat.id,
+            message_id=sent_message_id,
+            text=result.summary,
+            thread_id=getattr(message, "message_thread_id", None),
+        )
+        logger.info(
+            "video_summary_sent",
+            extra={
+                "chat_id": message.chat.id,
+                "url": url,
+                "duration": result.duration,
+                "chunks": result.chunks,
+                "transcript_chars": result.transcript_chars,
+                "summary_chars": len(result.summary),
+            },
+        )
+    except AppError as exc:
+        logger.warning(
+            "video_summary_failed",
+            extra={"chat_id": message.chat.id, "url": url, "reason": exc.user_reason},
+        )
+        await _report_media_error(status, message, exc)
+    except Exception as exc:
+        logger.exception(
+            "video_summary_unexpected_error",
+            extra={"chat_id": message.chat.id, "url": url},
+        )
+        await _report_media_error(status, message, exc)
+
+
 async def _handle_media(
     message: Message,
     *,
@@ -1095,6 +1171,7 @@ async def handle_message(
     app_config: AppConfig,
     digest_service: DigestService | None = None,
     intent_router: IntentRouter | None = None,
+    video_summary_service: VideoSummaryService | None = None,
 ) -> None:
     if should_ignore_sender(message) or is_command(message):
         return
@@ -1157,6 +1234,19 @@ async def handle_message(
                 context_service=context_service,
             )
             return
+
+        # 1.5. Явный пересказ видео по ссылке: «tl dr <url>», «перескажи видео <url>».
+        if app_config.video_summary.enabled and video_summary_service is not None:
+            summary_request = video_summary_service.extract_request(prompt_text)
+            if summary_request is not None:
+                await _handle_video_summary(
+                    message,
+                    url=summary_request.url,
+                    video_summary_service=video_summary_service,
+                    context_service=context_service,
+                    app_config=app_config,
+                )
+                return
 
         # 2. Явная ссылка важнее weak-дайджеста и музыки.
         url = _candidate_url(message, text)
