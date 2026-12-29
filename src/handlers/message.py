@@ -331,28 +331,6 @@ async def _store_assistant_safe(
         logger.exception("assistant_context_store_failed", extra={"chat_id": chat_id})
 
 
-async def _schedule_deletion_safe(
-    database: Database,
-    *,
-    chat_id: int,
-    message_id: int,
-    delay_seconds: int,
-) -> None:
-    if delay_seconds <= 0:
-        return
-    try:
-        await database.schedule_deletion(
-            chat_id=chat_id,
-            message_id=message_id,
-            delay_seconds=delay_seconds,
-        )
-    except Exception:
-        logger.exception(
-            "music_delete_schedule_failed",
-            extra={"chat_id": chat_id, "message_id": message_id},
-        )
-
-
 def _music_failure(errors: list[MusicError], query: str) -> MusicError:
     if not errors:
         return MusicNotFound(query)
@@ -372,7 +350,6 @@ async def _handle_music(
     music_service: MusicService,
     llm_service: LLMService,
     context_service: ContextService,
-    db: Database,
     app_config: AppConfig,
 ) -> None:
     if not request.query:
@@ -439,12 +416,6 @@ async def _handle_music(
                     message_id=sent.message_id,
                     text=f"[Аудио: {track.title[:300]}]",
                     thread_id=getattr(message, "message_thread_id", None),
-                )
-                await _schedule_deletion_safe(
-                    db,
-                    chat_id=message.chat.id,
-                    message_id=sent.message_id,
-                    delay_seconds=app_config.music.delete_sent_after_sec,
                 )
                 logger.info(
                     "music_sent",
@@ -1641,7 +1612,6 @@ async def handle_message(
                     music_service=music_service,
                     llm_service=llm_service,
                     context_service=context_service,
-                    db=db,
                     app_config=app_config,
                 )
                 return

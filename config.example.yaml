@@ -205,8 +205,6 @@ music:
   download_attempts: 3
   download_retry_delay_sec: 2
   max_file_size_mb: 50
-  # Автоудаление отправленных аудио из Telegram; 0 — не удалять.
-  delete_sent_after_sec: 600
 
 context:
   # Максимум сообщений на чат (включая закреплённые).

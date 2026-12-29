@@ -431,7 +431,7 @@ async def test_download_does_not_retry_unavailable_track() -> None:
     assert calls == 1
 
 
-async def test_music_handler_sends_audio_and_schedules_deletion(
+async def test_music_handler_sends_audio_without_auto_deletion(
     tmp_path: Path,
     database: Database,
 ) -> None:
@@ -453,7 +453,6 @@ async def test_music_handler_sends_audio_and_schedules_deletion(
         music_service=music,  # type: ignore[arg-type]
         llm_service=None,  # type: ignore[arg-type]
         context_service=context,
-        db=database,
         app_config=config,
     )
 
@@ -465,7 +464,7 @@ async def test_music_handler_sends_audio_and_schedules_deletion(
     assert (100, "upload_voice") in message.bot.actions
 
     due = await database.get_due_deletions(now=time.time() + 700)
-    assert len(due) == 1
+    assert due == []
 
 
 async def test_music_handler_shows_download_error(
@@ -491,7 +490,6 @@ async def test_music_handler_shows_download_error(
         music_service=failing,  # type: ignore[arg-type]
         llm_service=None,  # type: ignore[arg-type]
         context_service=context,
-        db=database,
         app_config=config,
     )
 
@@ -534,7 +532,6 @@ async def test_music_handler_shows_specific_download_error(
         music_service=failing,  # type: ignore[arg-type]
         llm_service=None,  # type: ignore[arg-type]
         context_service=context,
-        db=database,
         app_config=config,
     )
 
@@ -571,7 +568,6 @@ async def test_music_handler_falls_back_to_next_candidate(
         music_service=music,  # type: ignore[arg-type]
         llm_service=None,  # type: ignore[arg-type]
         context_service=context,
-        db=database,
         app_config=config,
     )
 
@@ -608,7 +604,6 @@ async def test_music_handler_shows_send_error(
         music_service=music,  # type: ignore[arg-type]
         llm_service=None,  # type: ignore[arg-type]
         context_service=context,
-        db=database,
         app_config=config,
     )
 

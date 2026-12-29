@@ -140,6 +140,14 @@ def test_unknown_section_is_rejected(tmp_path: Path) -> None:
         load_config(path)
 
 
+def test_removed_music_auto_delete_key_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("music:\n  delete_sent_after_sec: 600\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="delete_sent_after_sec"):
+        load_config(path)
+
+
 def test_pinned_last_n_cannot_exceed_buffer_size(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(

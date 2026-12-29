@@ -406,7 +406,6 @@ class MusicConfig(BaseModel):
     download_attempts: int = Field(default=3, ge=1, le=5)
     download_retry_delay_sec: float = Field(default=2.0, ge=0.0, le=30.0)
     max_file_size_mb: int = Field(default=50, gt=0, le=2000)
-    delete_sent_after_sec: int = Field(default=600, ge=0, le=172800)
 
     @field_validator("trigger_phrases")
     @classmethod
