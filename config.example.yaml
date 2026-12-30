@@ -293,7 +293,8 @@ context:
     - "как тебе"
     - "как вам"
     - "что не так"
-  # Добавлять последний ответ бота, даже если include_bot_messages_in_context=false.
+  # Добавлять последний ответ бота в пределах горячего окна (и не старше reply),
+  # даже если include_bot_messages_in_context=false.
   include_last_bot_message_in_history: true
   include_bot_messages_in_context: false
   # Ленивая генерация «сути» для сообщений бота.

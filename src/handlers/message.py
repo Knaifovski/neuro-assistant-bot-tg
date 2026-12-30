@@ -269,6 +269,7 @@ async def _handle_web(
     app_config: AppConfig,
     bot_identity: BotIdentity | None = None,
     memory_service: MemoryService | None = None,
+    vision_service: VisionService | None = None,
 ) -> None:
     try:
         async with typing_indicator(message.bot, message.chat.id):
@@ -309,6 +310,7 @@ async def _handle_web(
         extra_context=_format_web_context(page),
         bot_identity=bot_identity,
         memory_service=memory_service,
+        vision_service=vision_service,
     )
 
 
@@ -818,6 +820,7 @@ async def _handle_vision_media(
         ),
         bot_identity=bot_identity,
         memory_service=memory_service,
+        vision_service=vision_service,
     )
 
 
@@ -901,6 +904,124 @@ def _memory_enabled(memory_service: MemoryService | None) -> bool:
     return bool(memory_service is not None and memory_service.enabled)
 
 
+def _message_timestamp(message: Any) -> float | None:
+    date = getattr(message, "date", None)
+    if date is None:
+        return None
+    try:
+        return float(date.timestamp())
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _is_bot_user(user: Any, bot_identity: BotIdentity | None) -> bool:
+    if user is None:
+        return True
+    if bool(getattr(user, "is_bot", False)):
+        return True
+    return bot_identity is not None and getattr(user, "id", None) == bot_identity.id
+
+
+async def _resolve_replied_image_text(
+    message: Message,
+    *,
+    context_service: ContextService,
+    vision_service: VisionService | None,
+    db: Database,
+    app_config: AppConfig,
+    bot_identity: BotIdentity | None,
+) -> str | None:
+    """Возвращает текст reply с описанием фото, лениво вызывая Vision при необходимости."""
+
+    replied = message.reply_to_message
+    if replied is None:
+        return None
+    media = detect_vision_media(
+        replied,
+        max_file_size_bytes=app_config.vision.max_file_size_bytes,
+    )
+    if media is None or not media.store_in_history:
+        return None
+    replied_message_id = getattr(replied, "message_id", None)
+    if isinstance(replied_message_id, int):
+        try:
+            stored = await db.get_message_by_message_id(
+                message.chat.id,
+                replied_message_id,
+            )
+        except Exception:
+            logger.exception(
+                "replied_image_lookup_failed",
+                extra={"chat_id": message.chat.id, "message_id": replied_message_id},
+            )
+            stored = None
+        if stored is not None and "[Изображение:" in (stored.text or ""):
+            return stored.text
+    if vision_service is None or not app_config.vision.enabled:
+        return None
+    replied_user = getattr(replied, "from_user", None)
+    if _is_bot_user(replied_user, bot_identity):
+        return None
+    try:
+        image, mime_type, _source_kind = await _load_vision_image(
+            message,
+            media=media,
+            app_config=app_config,
+        )
+        if len(image) > app_config.vision.max_file_size_bytes:
+            logger.warning(
+                "replied_image_too_large",
+                extra={"chat_id": message.chat.id, "size_bytes": len(image)},
+            )
+            return None
+        description = await vision_service.describe(image, mime_type=mime_type)
+    except VisionError as exc:
+        logger.warning(
+            "replied_image_vision_failed",
+            extra={"chat_id": message.chat.id, "reason": exc.user_reason},
+        )
+        return None
+    except Exception:
+        logger.warning(
+            "replied_image_vision_failed",
+            extra={"chat_id": message.chat.id},
+            exc_info=True,
+        )
+        return None
+    description = (description or "").strip()
+    if not description:
+        return None
+    caption = (getattr(replied, "caption", None) or "").strip()
+    marker = f"[Изображение: {description}]"
+    replied_text_value = f"{caption}\n{marker}" if caption else marker
+    replied_thread_id = getattr(replied, "message_thread_id", None)
+    if replied_thread_id is None:
+        replied_thread_id = getattr(message, "message_thread_id", None)
+    try:
+        await context_service.store_image_description(
+            chat_id=message.chat.id,
+            message_id=(
+                replied_message_id if isinstance(replied_message_id, int) else None
+            ),
+            user_id=getattr(replied_user, "id", None),
+            caption=caption or None,
+            description=description,
+            thread_id=replied_thread_id,
+            author_name=message_author_name(replied),
+            now=_message_timestamp(replied),
+        )
+    except Exception:
+        logger.exception(
+            "replied_image_store_failed",
+            extra={"chat_id": message.chat.id, "message_id": replied_message_id},
+        )
+    logger.info(
+        "replied_image_described",
+        extra={"chat_id": message.chat.id, "message_id": replied_message_id},
+    )
+    return replied_text_value
+
+
 async def _handle_llm(
     message: Message,
     *,
@@ -914,6 +1035,7 @@ async def _handle_llm(
     memory_service: MemoryService | None = None,
     reaction_service: ReactionService | None = None,
     meme_service: MemeService | None = None,
+    vision_service: VisionService | None = None,
 ) -> None:
     prompt_text = _strip_self_mention(text, bot_identity)
     user_id = message.from_user.id if message.from_user else None
@@ -937,6 +1059,7 @@ async def _handle_llm(
             logger.exception("memory_load_failed", extra={"chat_id": message.chat.id})
     replied = replied_text(message)
     replied_message = message.reply_to_message
+    replied_ts = _message_timestamp(replied_message)
     current_author = message_author_name(message)
     replied_author = (
         message_author_name(replied_message)
@@ -968,6 +1091,16 @@ async def _handle_llm(
 
     try:
         async with typing_indicator(message.bot, message.chat.id):
+            replied_image_text = await _resolve_replied_image_text(
+                message,
+                context_service=context_service,
+                vision_service=vision_service,
+                db=db,
+                app_config=app_config,
+                bot_identity=bot_identity,
+            )
+            if replied_image_text:
+                replied = replied_image_text
             include_history = context_service.should_include_history(
                 text=prompt_text,
                 has_reply=message.reply_to_message is not None,
@@ -978,6 +1111,7 @@ async def _handle_llm(
                     chat_id=message.chat.id,
                     thread_id=getattr(message, "message_thread_id", None),
                     exclude_message_id=message.message_id,
+                    last_bot_since_ts=replied_ts,
                 )
             if detailed:
                 prompt = context_service.build_messages(
@@ -1542,6 +1676,7 @@ async def handle_message(
                 app_config=app_config,
                 bot_identity=bot_identity,
                 memory_service=memory_service,
+                vision_service=vision_service,
             )
             return
 
@@ -1561,6 +1696,7 @@ async def handle_message(
                     memory_service=memory_service,
                     reaction_service=reaction_service,
                     meme_service=meme_service,
+                    vision_service=vision_service,
                 )
             return
 
@@ -1663,6 +1799,7 @@ async def handle_message(
             memory_service=memory_service,
             reaction_service=reaction_service,
             meme_service=meme_service,
+            vision_service=vision_service,
         )
     except Exception as exc:
         logger.exception("message_handling_failed", extra={"chat_id": message.chat.id})

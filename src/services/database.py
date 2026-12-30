@@ -606,6 +606,23 @@ class Database:
             await cursor.close()
         return int(row["id"]) if row is not None else None
 
+    async def get_message_by_message_id(
+        self,
+        chat_id: int,
+        message_id: int,
+    ) -> StoredMessage | None:
+        conn = self._require_conn()
+        async with self._lock:
+            cursor = await conn.execute(
+                f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages "
+                "WHERE chat_id = ? AND message_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (chat_id, message_id),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        return self._row_to_message(row) if row is not None else None
+
     async def delete_message_by_db_id(self, db_id: int) -> bool:
         conn = self._require_conn()
         async with self._lock:
@@ -760,6 +777,7 @@ class Database:
         *,
         thread_id: int | None = None,
         exclude_message_id: int | None = None,
+        since_ts: float | None = None,
     ) -> StoredMessage | None:
         sql = (
             f"SELECT {', '.join(_MESSAGE_COLUMNS)} FROM messages "
@@ -770,6 +788,9 @@ class Database:
         if exclude_message_id is not None:
             sql += " AND (message_id IS NULL OR message_id != ?)"
             params.append(exclude_message_id)
+        if since_ts is not None:
+            sql += " AND created_ts >= ?"
+            params.append(since_ts)
         sql += " ORDER BY created_ts DESC, id DESC LIMIT 1"
 
         conn = self._require_conn()

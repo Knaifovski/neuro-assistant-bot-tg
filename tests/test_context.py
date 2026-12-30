@@ -209,6 +209,58 @@ async def test_get_history_includes_last_bot_message(database: Database) -> None
     assert [item.text for item in history] == ["bot answer", "user 2", "user 3"]
 
 
+async def test_get_history_skips_last_bot_message_outside_hot_window(
+    database: Database,
+) -> None:
+    await add(database, message_id=1, text="user 1", now=1000)
+    await add(
+        database,
+        message_id=2,
+        text="old bot answer",
+        role="assistant",
+        is_bot=True,
+        now=1001,
+    )
+    await add(database, message_id=3, text="user 2", now=2000)
+
+    config = make_context_config(include_last_bot_message_in_history=True)
+    service = ContextService(
+        database,
+        LLMConfig(),
+        config,
+        now_provider=lambda: 2000,
+    )
+    history = await service.get_history(chat_id=100)
+
+    assert [item.text for item in history] == ["user 2"]
+
+
+async def test_get_history_skips_last_bot_message_older_than_reply_anchor(
+    database: Database,
+) -> None:
+    await add(database, message_id=1, text="user 1", now=1000)
+    await add(
+        database,
+        message_id=2,
+        text="bot answer",
+        role="assistant",
+        is_bot=True,
+        now=1001,
+    )
+    await add(database, message_id=3, text="photo caption", now=1100)
+
+    config = make_context_config(include_last_bot_message_in_history=True)
+    service = ContextService(
+        database,
+        LLMConfig(),
+        config,
+        now_provider=lambda: 1200,
+    )
+    history = await service.get_history(chat_id=100, last_bot_since_ts=1100)
+
+    assert [item.text for item in history] == ["user 1", "photo caption"]
+
+
 async def test_get_history_can_skip_last_bot_message(database: Database) -> None:
     await add(database, message_id=1, text="user 1", now=1000)
     await add(

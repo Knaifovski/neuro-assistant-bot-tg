@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -2597,6 +2598,154 @@ async def test_llm_reply_includes_chat_history_and_bot_author(
     assert "Синдром главного героя" in user_content
     assert "<<<CURRENT_REQUEST>>>" in user_content
     assert "охереть" in user_content
+
+
+async def test_reply_to_unaddressed_photo_describes_it_lazily(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision("На скриншоте исправленная плашка.")
+    photo_ts = datetime.now(UTC) - timedelta(minutes=1)
+    user = SimpleNamespace(id=7, is_bot=False, full_name="Пётр", username="petr")
+    await context.store_user(
+        chat_id=100,
+        message_id=1,
+        user_id=7,
+        text="раньше обсуждали отпуск",
+        author_name="Пётр (@petr)",
+    )
+    await database.add_message(
+        100,
+        message_id=2,
+        user_id=None,
+        role="assistant",
+        text="Старый ответ про отпуск",
+        is_bot=True,
+        author_name=config.llm.assistant_name,
+        buffer_size=config.context.buffer_size,
+        pinned_last_n=config.context.pinned_last_n,
+        ttl_hours=config.context.ttl_hours,
+        pinned_ttl_hours=config.context.pinned_ttl_hours,
+        now=photo_ts.timestamp() - 30,
+    )
+    await context.store_user(
+        chat_id=100,
+        message_id=3,
+        user_id=7,
+        text="поправил",
+        author_name="Пётр (@petr)",
+        now=photo_ts.timestamp(),
+    )
+    replied = SimpleNamespace(
+        photo=[make_photo()],
+        document=None,
+        caption="поправил",
+        text=None,
+        from_user=user,
+        message_id=3,
+        message_thread_id=None,
+        date=photo_ts,
+    )
+
+    def make_reply(text: str, message_id: int) -> FakeMessage:
+        reply = FakeMessage(text, message_id=message_id)
+        reply.chat = SimpleNamespace(id=100, type="group")
+        reply.from_user = user
+        reply.reply_to_message = replied
+        return reply
+
+    message = make_reply("Саша что не так?", 20)
+    jpeg = b"\xff\xd8\xff\xe0jpeg"
+    message.bot.download_data["photo-file-id"] = jpeg
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=vision,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert vision.calls == [(len(jpeg), "image/jpeg")]
+    assert message.replies[0].text == "Короткий ответ"
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "Сообщение, на которое отвечают:" in prompt
+    assert "поправил" in prompt
+    assert "На скриншоте исправленная плашка." in prompt
+    assert "Старый ответ про отпуск" not in prompt
+    stored = await database.get_message_by_message_id(100, 3)
+    assert stored is not None
+    assert stored.text == (
+        "поправил\n[Изображение: На скриншоте исправленная плашка.]"
+    )
+
+    second = make_reply("Саша а теперь?", 21)
+    await handle_message(
+        second,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=vision,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert len(vision.calls) == 1
+    second_prompt = llm.calls[-1][0][-1]["content"]
+    assert "На скриншоте исправленная плашка." in second_prompt
+
+
+async def test_reply_photo_vision_error_does_not_block_answer(
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    vision = FakeVision(error=VisionError("Vision недоступен"))
+    message = FakeMessage("Саша глянь", message_id=20)
+    message.chat = SimpleNamespace(id=100, type="group")
+    message.reply_to_message = SimpleNamespace(
+        photo=[make_photo()],
+        document=None,
+        caption="поправил",
+        text=None,
+        from_user=SimpleNamespace(
+            id=7, is_bot=False, full_name="Пётр", username="petr"
+        ),
+        message_id=3,
+        message_thread_id=None,
+    )
+    message.bot.download_data["photo-file-id"] = b"\xff\xd8\xff\xe0jpeg"
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=vision,  # type: ignore[arg-type]
+        media_service=None,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert len(vision.calls) == 1
+    assert message.replies[0].text == "Короткий ответ"
+    prompt = llm.calls[-1][0][-1]["content"]
+    assert "[Изображение:" not in prompt
+    history = await database.get_recent_messages(100, limit=10)
+    assert all("[Изображение:" not in item.text for item in history)
 
 
 async def test_llm_reply_to_other_user_has_author_without_bot_marker(
