@@ -5,6 +5,7 @@ import pytest
 from src.services.media import (
     MediaService,
     extract_supported_url,
+    is_fallback_video_url,
     is_supported_url,
     select_audio_selector,
     select_format,
@@ -20,10 +21,26 @@ def test_supported_urls() -> None:
     assert is_supported_url("https://m.youtube.com/shorts/abc")
     assert is_supported_url("https://www.instagram.com/reel/abc/")
     assert is_supported_url("https://instagram.com/p/abc/")
+    assert is_supported_url("https://rutube.ru/video/abc/")
+    assert is_supported_url("https://m.rutube.ru/video/abc/")
+    assert is_supported_url("https://www.tiktok.com/@user/video/123")
+    assert is_supported_url("https://vm.tiktok.com/ZMabc/")
+    assert is_supported_url("https://vt.tiktok.com/abc/")
 
     assert not is_supported_url("https://example.com/video")
+    assert not is_supported_url("https://vk.com/video-1_2")
+    assert not is_supported_url("https://vkvideo.ru/video-1_2")
+    assert not is_supported_url("https://vk.ru/video-1_2")
     assert not is_supported_url("ftp://youtube.com/video")
     assert not is_supported_url("not a url")
+
+
+def test_fallback_video_urls() -> None:
+    assert is_fallback_video_url("https://rutube.ru/video/abc/")
+    assert is_fallback_video_url("https://vm.tiktok.com/ZMabc/")
+    assert not is_fallback_video_url("https://youtu.be/abc")
+    assert not is_fallback_video_url("https://www.instagram.com/reel/abc/")
+    assert not is_fallback_video_url("https://example.com/video")
 
 
 def test_extract_supported_url_strips_trailing_punctuation() -> None:
@@ -33,7 +50,11 @@ def test_extract_supported_url_strips_trailing_punctuation() -> None:
     text = "https://example.com https://www.instagram.com/reel/xyz/)"
     assert extract_supported_url(text) == "https://www.instagram.com/reel/xyz/"
 
+    text = "Клип: https://rutube.ru/video/abc/."
+    assert extract_supported_url(text) == "https://rutube.ru/video/abc/"
+
     assert extract_supported_url("https://example.com/video") is None
+    assert extract_supported_url("https://vk.com/video-1_2") is None
 
 
 def test_select_format_prefers_highest_fitting_video() -> None:

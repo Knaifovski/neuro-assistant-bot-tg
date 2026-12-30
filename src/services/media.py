@@ -34,6 +34,14 @@ _AUDIO_ESTIMATE_BYTES = 5 * 1024 * 1024
 
 _YOUTUBE_DOMAINS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _INSTAGRAM_DOMAINS = ("instagram.com", "instagr.am")
+_RUTUBE_DOMAINS = ("rutube.ru",)
+_TIKTOK_DOMAINS = ("tiktok.com",)
+_FALLBACK_VIDEO_DOMAINS = (*_RUTUBE_DOMAINS, *_TIKTOK_DOMAINS)
+_SUPPORTED_VIDEO_DOMAINS = (
+    *_YOUTUBE_DOMAINS,
+    *_INSTAGRAM_DOMAINS,
+    *_FALLBACK_VIDEO_DOMAINS,
+)
 
 
 def _host_matches(host: str, domain: str) -> bool:
@@ -41,7 +49,7 @@ def _host_matches(host: str, domain: str) -> bool:
     return host == domain or host.endswith(f".{domain}")
 
 
-def is_supported_url(url: str) -> bool:
+def _url_matches_domains(url: str, domains: Sequence[str]) -> bool:
     try:
         parsed = urlparse(url)
     except ValueError:
@@ -49,9 +57,17 @@ def is_supported_url(url: str) -> bool:
     if parsed.scheme not in {"http", "https"}:
         return False
     host = parsed.hostname or ""
-    return any(
-        _host_matches(host, domain) for domain in (*_YOUTUBE_DOMAINS, *_INSTAGRAM_DOMAINS)
-    )
+    return any(_host_matches(host, domain) for domain in domains)
+
+
+def is_supported_url(url: str) -> bool:
+    return _url_matches_domains(url, _SUPPORTED_VIDEO_DOMAINS)
+
+
+def is_fallback_video_url(url: str) -> bool:
+    """Rutube/TikTok: пробуем видео, при неудаче ссылка читается как веб-страница."""
+
+    return _url_matches_domains(url, _FALLBACK_VIDEO_DOMAINS)
 
 
 def extract_supported_url(text: str) -> str | None:

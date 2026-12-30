@@ -145,6 +145,8 @@ def test_extract_request_recognizes_triggers_with_supported_url() -> None:
         "саммари https://youtu.be/abc",
         "кратко о видео https://youtu.be/abc",
         "о чём видео https://www.instagram.com/reel/abc/",
+        "tl dr https://rutube.ru/video/abc/",
+        "перескажи https://www.tiktok.com/@user/video/abc",
     ):
         request = service.extract_request(text)
         assert request is not None, text
@@ -158,6 +160,7 @@ def test_extract_request_requires_trigger_and_supported_url() -> None:
     assert service.extract_request("tl dr https://example.com/video") is None
     assert service.extract_request("tl dr без ссылки") is None
     assert service.extract_request("перескажи https://example.com") is None
+    assert service.extract_request("tl dr https://vk.com/video-1_2") is None
 
 
 def test_extract_request_disabled() -> None:

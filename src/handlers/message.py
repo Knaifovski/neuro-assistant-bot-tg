@@ -22,7 +22,13 @@ from src.services.digest import DigestError, DigestRequest, DigestService
 from src.services.frames import extract_first_frame
 from src.services.intent import IntentDecision, IntentRouter
 from src.services.llm import LLMService
-from src.services.media import DownloadedMedia, MediaService, is_supported_url
+from src.services.media import (
+    DownloadedMedia,
+    MediaInfo,
+    MediaService,
+    is_fallback_video_url,
+    is_supported_url,
+)
 from src.services.memes import MemeResult, MemeService, is_meme_request
 from src.services.memory import MemoryService
 from src.services.music import (
@@ -1426,6 +1432,65 @@ async def _handle_video_summary(
         await _report_media_error(status, message, exc)
 
 
+async def _handle_optional_video_url(
+    message: Message,
+    *,
+    url: str,
+    text: str,
+    media_service: MediaService,
+    web_service: WebService,
+    context_service: ContextService,
+    llm_service: LLMService,
+    db: Database,
+    app_config: AppConfig,
+    bot_identity: BotIdentity | None = None,
+    memory_service: MemoryService | None = None,
+    vision_service: VisionService | None = None,
+) -> None:
+    """Rutube/TikTok: пробуем скачать видео, иначе читаем ссылку как веб-страницу."""
+
+    try:
+        async with typing_indicator(message.bot, message.chat.id):
+            info = await media_service.probe(url)
+    except MediaTooLargeError as exc:
+        logger.warning(
+            "media_probe_failed",
+            extra={"chat_id": message.chat.id, "url": url, "reason": exc.user_reason},
+        )
+        await _reply_fallback(message, exc)
+        return
+    except AppError as exc:
+        logger.info(
+            "media_probe_web_fallback",
+            extra={"chat_id": message.chat.id, "url": url, "reason": exc.user_reason},
+        )
+        if app_config.web.enabled and web_service is not None:
+            await _handle_web(
+                message,
+                url=url,
+                text=text,
+                web_service=web_service,
+                context_service=context_service,
+                llm_service=llm_service,
+                db=db,
+                app_config=app_config,
+                bot_identity=bot_identity,
+                memory_service=memory_service,
+                vision_service=vision_service,
+            )
+        else:
+            await _reply_fallback(message, exc)
+        return
+    await _handle_media(
+        message,
+        url=url,
+        media_service=media_service,
+        context_service=context_service,
+        app_config=app_config,
+        probed=info,
+    )
+
+
 async def _handle_media(
     message: Message,
     *,
@@ -1433,15 +1498,24 @@ async def _handle_media(
     media_service: MediaService,
     context_service: ContextService,
     app_config: AppConfig,
+    probed: MediaInfo | None = None,
 ) -> None:
     status: Message | None = None
     downloaded: DownloadedMedia | None = None
 
     try:
-        status = await message.reply(MEDIA_PROBE_TEXT)
+        if probed is None:
+            status = await message.reply(MEDIA_PROBE_TEXT)
+        else:
+            status = await message.reply(
+                MEDIA_DOWNLOADING_TEMPLATE.format(percent=0)
+            )
         async with chat_action(message.bot, message.chat.id, "upload_video"):
-            info = await media_service.probe(url)
-            await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=0))
+            if probed is None:
+                info = await media_service.probe(url)
+                await _safe_edit(status, MEDIA_DOWNLOADING_TEMPLATE.format(percent=0))
+            else:
+                info = probed
 
             progress_state = {"last_time": 0.0, "last_percent": -1}
 
@@ -1656,13 +1730,29 @@ async def handle_message(
         # 2. Явная ссылка важнее weak-дайджеста и музыки.
         url = _candidate_url(message, text)
         if url and is_supported_url(url) and app_config.media.enabled:
-            await _handle_media(
-                message,
-                url=url,
-                media_service=media_service,
-                context_service=context_service,
-                app_config=app_config,
-            )
+            if is_fallback_video_url(url):
+                await _handle_optional_video_url(
+                    message,
+                    url=url,
+                    text=text,
+                    media_service=media_service,
+                    web_service=web_service,
+                    context_service=context_service,
+                    llm_service=llm_service,
+                    db=db,
+                    app_config=app_config,
+                    bot_identity=bot_identity,
+                    memory_service=memory_service,
+                    vision_service=vision_service,
+                )
+            else:
+                await _handle_media(
+                    message,
+                    url=url,
+                    media_service=media_service,
+                    context_service=context_service,
+                    app_config=app_config,
+                )
             return
         if url and app_config.web.enabled:
             await _handle_web(

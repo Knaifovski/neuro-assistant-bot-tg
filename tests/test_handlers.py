@@ -31,7 +31,7 @@ from src.services.reactions import ReactionService
 from src.services.summaries import BotSummaryService
 from src.services.video_summary import VideoSummaryRequest, VideoSummaryResult
 from src.services.web import WebPage
-from src.utils.errors import VideoTooLongError, VisionError
+from src.utils.errors import MediaError, MediaTooLargeError, VideoTooLongError, VisionError
 from src.utils.telegram import BotIdentity, detect_vision_media
 from src.utils.texts import (
     BANTER_PROMPT,
@@ -1035,12 +1035,22 @@ async def test_followup_send_failure_does_not_break_reply(
 
 
 class FakeMediaService:
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        probe_error: Exception | None = None,
+    ) -> None:
         self.path = path
+        self.probe_error = probe_error
+        self.probe_calls: list[str] = []
         self.cleaned: list[Path] = []
         self.progress_values: list[float] = []
 
     async def probe(self, url: str):
+        self.probe_calls.append(url)
+        if self.probe_error is not None:
+            raise self.probe_error
         return SimpleNamespace(
             url=url,
             title="Test video",
@@ -1095,6 +1105,128 @@ async def test_media_download_sends_video_and_cleans_up(
 
     history = await database.get_history(100, limit=10)
     assert history[-1].text == "[Видео: Test video]"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://rutube.ru/video/abc/",
+        "https://www.tiktok.com/@user/video/123",
+        "https://vm.tiktok.com/ZMabc/",
+    ],
+)
+async def test_handle_message_routes_rutube_and_tiktok_to_media(
+    tmp_path: Path,
+    database: Database,
+    url: str,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    video_path = tmp_path / "work" / "video.mp4"
+    video_path.parent.mkdir()
+    video_path.write_bytes(b"x" * 1024)
+    media = FakeMediaService(video_path)
+    message = FakeMessage(url)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=media,  # type: ignore[arg-type]
+        web_service=None,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert media.probe_calls == [url]
+    assert len(message.videos) == 1
+    assert message.videos[0]["caption"] == "Test video"
+    assert llm.calls == []
+
+
+async def test_rutube_non_video_link_falls_back_to_web(
+    tmp_path: Path,
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    url = "https://rutube.ru/channel/123/"
+    page = WebPage(
+        url=url,
+        final_url=url,
+        title="Канал",
+        text="Описание канала и список роликов.",
+    )
+    web = FakeWebService(page)
+    media = FakeMediaService(
+        tmp_path / "work" / "video.mp4",
+        probe_error=MediaError("не удалось получить информацию о видео"),
+    )
+    message = FakeMessage(f"{url} это что?")
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=media,  # type: ignore[arg-type]
+        web_service=web,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert media.probe_calls == [url]
+    assert web.calls == [url]
+    assert "Описание канала" in llm.calls[-1][0][-1]["content"]
+    assert message.videos == []
+
+
+async def test_rutube_too_large_does_not_fall_back_to_web(
+    tmp_path: Path,
+    database: Database,
+) -> None:
+    config = load_config(PROJECT_ROOT / "config.example.yaml")
+    context = ContextService(database, config.llm, config.context)
+    llm = FakeLLM()
+    url = "https://rutube.ru/video/toobig/"
+    web = FakeWebService(
+        WebPage(
+            url=url,
+            final_url=url,
+            title="Видео",
+            text="Текст страницы.",
+        )
+    )
+    media = FakeMediaService(
+        tmp_path / "work" / "video.mp4",
+        probe_error=MediaTooLargeError("видео больше 50 МБ"),
+    )
+    message = FakeMessage(url)
+
+    await handle_message(
+        message,
+        bot_identity=BotIdentity(id=1, username="TestBot"),
+        context_service=context,
+        llm_service=llm,  # type: ignore[arg-type]
+        vision_service=None,  # type: ignore[arg-type]
+        media_service=media,  # type: ignore[arg-type]
+        web_service=web,  # type: ignore[arg-type]
+        music_service=MusicService(config.music, config.media),
+        db=database,
+        app_config=config,
+    )
+
+    assert media.probe_calls == [url]
+    assert web.calls == []
+    assert "видео больше 50 МБ" in message.replies[-1].text
+    assert llm.calls == []
 
 
 class FakeVideoSummaryService:
