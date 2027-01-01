@@ -93,6 +93,8 @@ def test_assistant_name_is_ignored_without_names() -> None:
 def test_assistant_name_matches_yo_and_e() -> None:
     assert mentions_assistant_name("Санечек, привет", ("Санёчек",))
     assert mentions_assistant_name("Санёчек, привет", ("Санечек",))
+    assert mentions_assistant_name("санечка, привет", ("Санечка",))
+    assert mentions_assistant_name("САНЁК, привет", ("Санёк",))
     assert not mentions_assistant_name("Санечек", ())
 
 
